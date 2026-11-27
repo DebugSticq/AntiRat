@@ -1,0 +1,3 @@
+# AntiRat hash blocklist: one SHA-256 hash per line (lowercase hex), optional comment after a space.
+# Jars with a listed hash are always reported as known rats.
+# Add your own hashes in config/antirat.json -> "blockedHashes".

@@ -1,0 +1,101 @@
+# AntiRat rules. Encoded into assets/antirat/rules.bin at build time (Gradle task encodeRules),
+# so AntiRat's own jar contains none of these indicator strings in plain text.
+# Format:
+#   version|<n>                                   bump on every change (remote updates must be newer)
+#   rule|<weight>|<CATEGORY>|<needle>|<description>  needle is matched case-insensitively in bytecode strings
+#   webhookhost|<host>                            only the /webhooks path of these hosts is blocked
+#   block|<host or host/path>                     connections are always blocked
+#   const|<name>|<value>                          internal strings
+# Backslashes are literal (a single \ means one backslash).
+version|1
+
+rule|10|EXFIL|discord.com/api/webhooks|Discord webhook URL
+rule|10|EXFIL|discordapp.com/api/webhooks|Discord webhook URL
+rule|6|EXFIL|/api/webhooks/|webhook path
+rule|9|EXFIL|api.telegram.org/bot|Telegram bot API
+rule|6|EXFIL|hooks.slack.com|Slack webhook
+rule|8|EXFIL|webhook.site|webhook.site
+rule|4|EXFIL|ngrok|ngrok tunnel
+rule|5|EXFIL|trycloudflare.com|Cloudflare tunnel
+rule|4|EXFIL|gofile.io|anonymous file upload service
+rule|4|EXFIL|transfer.sh|anonymous file upload service
+rule|3|LOADER|pastebin.com/raw|downloads code/data from Pastebin
+rule|6|ACCOUNT|--accessToken|reads the token from the launch arguments
+rule|6|ACCOUNT|sun.java.command|reads the command line (contains the token)
+rule|5|ACCOUNT|getLaunchArguments|reads the launch arguments (contain the token)
+rule|2|ACCOUNT|getAccessToken|requests the session token
+rule|8|ACCOUNT|launcher_accounts|reads accounts of the official launcher
+rule|9|ACCOUNT|launcher_msa_credentials|reads the launcher's Microsoft login
+rule|6|ACCOUNT|.lunarclient/settings|reads Lunar Client account files
+rule|6|ACCOUNT|microsoft_accounts|reads stored Microsoft accounts
+rule|2|ACCOUNT|prismlauncher|accesses Prism Launcher files
+rule|2|ACCOUNT|polymc|accesses PolyMC files
+rule|6|ACCOUNT|/proc/self/cmdline|reads its own command line
+rule|6|ACCOUNT|win32_process|reads process command lines (WMI)
+rule|4|ACCOUNT|wmic|uses WMIC
+rule|4|DISCORD|Local Storage|accesses 'Local Storage' (Discord/browser)
+rule|5|DISCORD|leveldb|reads LevelDB (Discord token storage)
+rule|10|DISCORD|dQw4w9WgXcQ:|marker of encrypted Discord tokens
+rule|10|DISCORD|[\w-]{24}\.[\w-]{6}\.[\w-]{27}|regex for Discord tokens
+rule|10|DISCORD|mfa\.[\w-]{84}|regex for Discord MFA tokens
+rule|6|BROWSER|Login Data|reads saved browser passwords
+rule|4|BROWSER|Local State|reads browser encryption keys
+rule|6|BROWSER|os_crypt|browser encryption key
+rule|6|BROWSER|encrypted_key|browser encryption key
+rule|8|BROWSER|CryptUnprotectData|decrypts Windows DPAPI data
+rule|6|BROWSER|Google\Chrome\User Data|Chrome profile folder
+rule|5|BROWSER|Mozilla\Firefox\Profiles|Firefox profile folder
+rule|6|WALLET|wallet.dat|crypto wallet
+rule|8|WALLET|Exodus\exodus.wallet|Exodus wallet folder
+rule|8|WALLET|nkbihfbeogaeaoehlefnkodbefgpgknn|MetaMask extension
+rule|6|WALLET|Telegram Desktop\tdata|Telegram session data
+rule|2|LOADER|defineClass|defines classes at runtime (loads extra code)
+rule|2|LOADER|java/net/URLClassLoader|loads code from external sources
+rule|7|PERSIST|Start Menu\Programs\Startup|adds itself to autostart
+rule|6|PERSIST|schtasks|creates scheduled Windows tasks
+rule|7|PERSIST|CurrentVersion\Run|adds itself to the registry autostart
+rule|3|PERSIST|powershell|launches PowerShell
+rule|3|RECON|java/awt/Robot|can take screenshots / simulate input
+rule|3|RECON|api.ipify.org|looks up your IP address
+rule|3|RECON|ip-api.com|looks up your IP address
+rule|3|RECON|ipinfo.io|looks up your IP address
+rule|3|RECON|checkip.amazonaws.com|looks up your IP address
+
+webhookhost|discord.com
+webhookhost|discordapp.com
+webhookhost|guilded.gg
+
+block|api.telegram.org
+block|hooks.slack.com
+block|webhook.site
+block|ngrok.io
+block|ngrok-free.app
+block|ngrok.app
+block|ngrok.dev
+block|ngrok-free.dev
+block|trycloudflare.com
+block|pipedream.net
+block|requestbin.net
+block|requestcatcher.com
+block|transfer.sh
+block|file.io
+block|gofile.io
+block|anonfiles.com
+block|catbox.moe
+block|litterbox.catbox.moe
+block|pastebin.com/api
+block|hastebin.com/documents
+block|interact.sh
+block|oast.fun
+block|burpcollaborator.net
+block|beeceptor.com
+block|ptb.discord.com/api/webhooks
+block|canary.discord.com/api/webhooks
+
+const|cmdprop|sun.java.command
+const|tokenarg|--accessToken
+const|tokenkey|accessToken
+const|sourcemethods|getAccessToken,getSessionId,getLaunchArguments
+const|sanitizer|joinServer
+const|multimclaunchers|PrismLauncher,PolyMC,MultiMC
+const|webhookbase|https://discord.com/api/webhooks/

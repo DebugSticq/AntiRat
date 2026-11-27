@@ -1,0 +1,37 @@
+{
+  "schemaVersion": 1,
+  "id": "antirat",
+  "version": "${version}",
+  "name": "AntiRat",
+  "description": "Protects you from rats (account/token stealers) hidden in mods: scans every mod at startup, hides your session token from untrusted mods, blocks exfiltration targets like Discord webhooks and Telegram bots, and notifies you in-game.",
+  "authors": [
+    "Flori"
+  ],
+  "license": "MIT",
+  "environment": "*",
+  "entrypoints": {
+    "preLaunch": [
+      "de.antirat.AntiRatPreLaunch"
+    ],
+    "client": [
+      "de.antirat.AntiRatClient"
+    ],
+    "modmenu": [
+      "de.antirat.client.AntiRatModMenu"
+    ]
+  },
+  "mixins": [
+    "antirat.mixins.json"
+  ],
+  "depends": {
+    "fabricloader": ">=0.19.0",
+    "minecraft": ">=26.3 <27",
+    "java": ">=21"
+  },
+  "suggests": {
+    "modmenu": "*"
+  },
+  "languageAdapters": {
+    "antirat_early": "de.antirat.AntiRatEarlyAdapter"
+  }
+}

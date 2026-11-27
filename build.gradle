@@ -1,0 +1,93 @@
+plugins {
+    // Loom for unobfuscated Minecraft versions (26.x). For old, obfuscated
+    // versions the plugin would be 'net.fabricmc.fabric-loom-remap'.
+    id 'net.fabricmc.fabric-loom' version "${loom_version}"
+}
+
+version = project.mod_version
+group = project.maven_group
+
+base {
+    archivesName = project.archives_base_name
+}
+
+dependencies {
+    minecraft "com.mojang:minecraft:${project.minecraft_version}"
+    // 26.x: no mappings entry, no modImplementation/remap
+    implementation "net.fabricmc:fabric-loader:${project.loader_version}"
+    // Fabric API is intentionally NOT required.
+
+    testImplementation platform("org.junit:junit-bom:5.11.4")
+    testImplementation "org.junit.jupiter:junit-jupiter"
+    testRuntimeOnly "org.junit.platform:junit-platform-launcher"
+}
+
+repositories {
+    mavenCentral()
+}
+
+test {
+    useJUnitPlatform()
+}
+
+// Encodes src/main/rules/rules.txt into assets/antirat/rules.bin (XOR, same scheme as RuleSet.encode),
+// so the built jar contains none of the rat indicator strings in plain text.
+def generatedRules = layout.buildDirectory.dir("generated/antirat-rules")
+def rulesSource = file("src/main/rules/rules.txt")
+def encodeRules = tasks.register("encodeRules") {
+    inputs.file(rulesSource)
+    outputs.dir(generatedRules)
+    doLast {
+        byte[] plain = rulesSource.bytes
+        byte[] key = "AntiRat/rules/v1".getBytes("US-ASCII")
+        byte[] magic = "ARR1".getBytes("US-ASCII")
+        byte[] out = new byte[magic.length + plain.length]
+        System.arraycopy(magic, 0, out, 0, magic.length)
+        for (int i = 0; i < plain.length; i++) {
+            out[magic.length + i] = (byte) (plain[i] ^ key[i % key.length])
+        }
+        def dir = generatedRules.get().dir("assets/antirat").asFile
+        dir.mkdirs()
+        new File(dir, "rules.bin").bytes = out
+    }
+}
+sourceSets.main.resources.srcDir(encodeRules)
+
+tasks.matching { it.name == 'sourcesJar' }.configureEach {
+    exclude 'com/terraformersmc/**'
+}
+
+processResources {
+    inputs.property "version", project.version
+    filesMatching("fabric.mod.json") {
+        expand "version": project.version
+    }
+}
+
+java {
+    sourceCompatibility = JavaVersion.VERSION_21
+    targetCompatibility = JavaVersion.VERSION_21
+    withSourcesJar()
+}
+
+tasks.withType(JavaCompile).configureEach {
+    // Java 21 bytecode runs fine on the Java 25 runtime of MC 26.x.
+    it.options.release = 21
+    it.options.encoding = 'UTF-8'
+}
+
+jar {
+    // The same jar is also a standalone scanner: double-click it or run "java -jar antirat.jar"
+    manifest {
+        attributes(
+                "Main-Class": "de.antirat.standalone.StandaloneMain",
+                "Implementation-Title": "AntiRat",
+                "Implementation-Version": project.version
+        )
+    }
+    // Mod Menu API stubs are compile-time only; the real Mod Menu provides them at runtime
+    exclude 'com/terraformersmc/**'
+    from("LICENSE") {
+        rename { "${it}_${project.base.archivesName.get()}" }
+    }
+}

@@ -1,0 +1,18 @@
+.gradle/
+build/
+out/
+run/
+logs/
+*.log
+
+# only the wrapper itself (some setups keep Gradle caches in gradle/wrapper)
+gradle/wrapper/*
+!gradle/wrapper/gradle-wrapper.jar
+!gradle/wrapper/gradle-wrapper.properties
+.idea/
+*.iml
+.DS_Store
+
+# signing key for rule updates - never commit
+rules-private-key.txt
+*.private

@@ -1,0 +1,156 @@
+package de.antirat.standalone;
+
+import de.antirat.AntiRatLog;
+import de.antirat.IssueReport;
+import de.antirat.Lang;
+import de.antirat.RuleSet;
+import de.antirat.WebhookKiller;
+
+import java.awt.GraphicsEnvironment;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.security.KeyFactory;
+import java.security.KeyPair;
+import java.security.KeyPairGenerator;
+import java.security.PrivateKey;
+import java.security.Signature;
+import java.security.spec.PKCS8EncodedKeySpec;
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.List;
+
+/**
+ * Entry point when the mod jar is started directly ("java -jar antirat.jar" or double-click).
+ * <pre>
+ *   (no arguments)              scanner window
+ *   --cli [folders...]          scan in the console (no folders = all launchers found); exit code 2 = suspicious mods
+ *   --lang en|de                language
+ *   --no-modrinth               skip the Modrinth check
+ *   --keygen &lt;folder&gt;          create a key pair for signed rule updates
+ *   --encode rules.txt out.bin  encode a rules file
+ *   --sign rules.bin key.pem    sign an encoded rules file (writes rules.bin.sig)
+ * </pre>
+ */
+public final class StandaloneMain {
+
+    private StandaloneMain() {}
+
+    public static void main(String[] args) throws Exception {
+        List<String> a = new ArrayList<>(List.of(args));
+        String lang = "auto";
+        int li = a.indexOf("--lang");
+        if (li >= 0 && li + 1 < a.size()) {
+            lang = a.get(li + 1);
+            a.remove(li + 1);
+            a.remove(li);
+        }
+        Lang.init(null, lang);
+        boolean modrinth = !a.remove("--no-modrinth");
+
+        if (a.contains("--help") || a.contains("-h")) {
+            System.out.println(usage());
+            return;
+        }
+        if (!a.isEmpty() && a.get(0).equals("--keygen")) {
+            keygen(Paths.get(a.size() > 1 ? a.get(1) : "."));
+            return;
+        }
+        if (!a.isEmpty() && a.get(0).equals("--encode") && a.size() == 3) {
+            Files.write(Paths.get(a.get(2)), RuleSet.encode(Files.readAllBytes(Paths.get(a.get(1)))));
+            RuleSet.parse(Files.readString(Paths.get(a.get(1))), a.get(1)); // validate
+            System.out.println("Encoded " + a.get(1) + " -> " + a.get(2));
+            return;
+        }
+        if (!a.isEmpty() && a.get(0).equals("--sign") && a.size() == 3) {
+            sign(Paths.get(a.get(1)), Paths.get(a.get(2)));
+            return;
+        }
+        boolean cli = a.remove("--cli");
+        if (cli || GraphicsEnvironment.isHeadless()) {
+            System.exit(runCli(a, modrinth));
+        }
+        Path log = Paths.get(System.getProperty("user.home"), ".antirat", "scanner.log");
+        AntiRatLog.initFile(log);
+        AntiRatLog.setQuiet(true);
+        ScannerWindow.open(modrinth);
+    }
+
+    static String usage() {
+        return """
+                AntiRat %s - scanner for rat mods
+
+                  java -jar antirat.jar                    open the scanner window
+                  java -jar antirat.jar --cli [folders]    scan in the console (default: all launchers found)
+                      --no-modrinth                        skip the Modrinth check
+                      --lang en|de                         language
+                  java -jar antirat.jar --keygen <folder>  create a key pair for signed rule updates
+                  java -jar antirat.jar --encode rules.txt rules.bin
+                  java -jar antirat.jar --sign rules.bin private-key.txt
+                """.formatted(IssueReport.version());
+    }
+
+    private static int runCli(List<String> folders, boolean modrinth) {
+        List<LauncherLocator.Location> locs = new ArrayList<>();
+        if (folders.isEmpty()) {
+            locs.addAll(LauncherLocator.find());
+        } else {
+            for (String f : folders) {
+                Path p = Paths.get(f).toAbsolutePath().normalize();
+                if (Files.isDirectory(p)) locs.add(new LauncherLocator.Location("folder", p.getFileName().toString(), p));
+                else System.err.println("Not a folder: " + f);
+            }
+        }
+        if (locs.isEmpty()) {
+            System.out.println(Lang.t("sa.noFolders"));
+            return 1;
+        }
+        System.out.println("AntiRat " + IssueReport.version() + " | rules v" + RuleSet.get().version + " | " + locs.size() + " mods folder(s)");
+        for (LauncherLocator.Location l : locs) System.out.println("  " + l.launcher() + " / " + l.instance() + ": " + l.modsDir());
+        List<StandaloneScanner.JarResult> results = StandaloneScanner.scan(locs, modrinth, null);
+        int suspicious = 0;
+        System.out.println();
+        for (StandaloneScanner.JarResult r : results) {
+            boolean bad = r.score >= StandaloneScanner.THRESHOLD;
+            if (bad) suspicious++;
+            if (r.score <= 0 && r.error == null) continue;
+            System.out.printf("%s %3d  %-40s %s / %s%n", bad ? "!!" : "  ", r.score, r.name + " (" + r.modId + ")",
+                    r.location.launcher(), r.location.instance());
+            System.out.println("        " + r.file.getFileName() + "  sha256=" + r.sha256 + "  modrinth=" + r.modrinth);
+            r.findings.forEach(f -> System.out.println("        - " + f));
+            r.webhooks.forEach(w -> System.out.println("        webhook: " + WebhookKiller.mask(w)));
+            if (r.error != null) System.out.println("        error: " + r.error);
+        }
+        System.out.println();
+        System.out.println(Lang.t("sa.summary", results.size(), suspicious));
+        return suspicious > 0 ? 2 : 0;
+    }
+
+    private static void keygen(Path dir) throws Exception {
+        KeyPair kp = KeyPairGenerator.getInstance("Ed25519").generateKeyPair();
+        Files.createDirectories(dir);
+        Path priv = dir.resolve("rules-private-key.txt");
+        Path pub = dir.resolve("rules-pubkey.txt");
+        if (Files.exists(priv)) throw new IllegalStateException(priv + " already exists - not overwriting it");
+        Files.writeString(priv, Base64.getEncoder().encodeToString(kp.getPrivate().getEncoded()) + "\n");
+        String pubB64 = Base64.getEncoder().encodeToString(kp.getPublic().getEncoded());
+        Files.writeString(pub, "# AntiRat rule update key\n" + pubB64 + "\n");
+        System.out.println("Private key (KEEP SECRET, never commit): " + priv.toAbsolutePath());
+        System.out.println("Public key: " + pub.toAbsolutePath());
+        System.out.println("Copy it to src/main/resources/assets/antirat/rules-pubkey.txt and rebuild.");
+    }
+
+    private static void sign(Path bin, Path keyFile) throws Exception {
+        byte[] data = Files.readAllBytes(bin);
+        RuleSet.parse(new String(RuleSet.decode(data), StandardCharsets.UTF_8), bin.toString()); // validate
+        String b64 = Files.readAllLines(keyFile).stream().filter(l -> !l.isBlank() && !l.startsWith("#")).findFirst().orElseThrow().trim();
+        PrivateKey key = KeyFactory.getInstance("Ed25519").generatePrivate(new PKCS8EncodedKeySpec(Base64.getDecoder().decode(b64)));
+        Signature s = Signature.getInstance("Ed25519");
+        s.initSign(key);
+        s.update(data);
+        Path sig = bin.resolveSibling(bin.getFileName() + ".sig");
+        Files.writeString(sig, Base64.getEncoder().encodeToString(s.sign()) + "\n");
+        System.out.println("Signed: " + sig);
+    }
+}
