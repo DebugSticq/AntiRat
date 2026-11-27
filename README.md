@@ -2,12 +2,15 @@
 
 [![build](https://github.com/DebugSticq/AntiRat/actions/workflows/build.yml/badge.svg)](https://github.com/DebugSticq/AntiRat/actions/workflows/build.yml)
 [![release](https://img.shields.io/github/v/release/DebugSticq/AntiRat)](https://github.com/DebugSticq/AntiRat/releases/latest)
+[![modrinth](https://img.shields.io/modrinth/dt/fSLNJfa0?label=modrinth&logo=modrinth)](https://modrinth.com/mod/antirat-debugsticq)
 
-**Download:** [latest release](https://github.com/DebugSticq/AntiRat/releases/latest) ·
+<img src="docs/icon-512.png" alt="AntiRat icon" width="96" align="right">
+
+**Download:** [Modrinth](https://modrinth.com/mod/antirat-debugsticq) · [GitHub releases](https://github.com/DebugSticq/AntiRat/releases/latest) ·
 **Report a mod:** [new issue](https://github.com/DebugSticq/AntiRat/issues/new?template=mod-report.md)
 
 **One jar, two uses:** put it in your `mods` folder (in-game protection) **or** double-click it /
-run `java -jar antirat-1.2.0.jar` to scan **all launchers and instances** on your PC without starting Minecraft.
+run `java -jar antirat-1.2.1.jar` to scan **all launchers and instances** on your PC without starting Minecraft.
 
 A "rat" is a mod that secretly steals your Minecraft account (session token), Discord token,
 browser passwords etc. and usually sends them out via a Discord webhook. AntiRat defends on several levels.
@@ -15,15 +18,15 @@ browser passwords etc. and usually sends them out via a Discord webhook. AntiRat
 ## Features
 
 ### Standalone scanner (same jar)
-Double-click the jar (or `java -jar antirat-1.2.0.jar`). It finds the mods folders of the official launcher,
+Double-click the jar (or `java -jar antirat-1.2.1.jar`). It finds the mods folders of the official launcher,
 Prism/PolyMC/MultiMC, Pandora, Modrinth App, CurseForge, ATLauncher, GDLauncher, SKlauncher, TLauncher and
 Lunar, plus any folder you add, and scans every jar with the same engine as the mod. Suspicious mods are red;
 you can quarantine them, deactivate a rat's webhook, report the mod, open VirusTotal or save a report.
 
 If double-clicking does nothing, Java isn't associated with .jar files - run it with the Java of your launcher,
-e.g. `"C:\Program Files\...\javaw.exe" -jar antirat-1.2.0.jar`.
+e.g. `"C:\Program Files\...\javaw.exe" -jar antirat-1.2.1.jar`.
 
-Console mode: `java -jar antirat-1.2.0.jar --cli [folders...]` (exit code 2 = suspicious mods found),
+Console mode: `java -jar antirat-1.2.1.jar --cli [folders...]` (exit code 2 = suspicious mods found),
 `--no-modrinth`, `--lang en|de`, `--help`.
 
 ### Mod scanner
@@ -49,7 +52,7 @@ At startup – as early as Fabric allows, before other mods are initialized – 
   AntiRat's own classes score ≤ 2 points.
 
 ### Signed online rule updates (optional)
-1. `java -jar antirat-1.2.0.jar --keygen keys/` → put `keys/rules-pubkey.txt` into
+1. `java -jar antirat-1.2.1.jar --keygen keys/` → put `keys/rules-pubkey.txt` into
    `src/main/resources/assets/antirat/rules-pubkey.txt` and rebuild. **Never commit `rules-private-key.txt`.**
 2. To publish new rules: bump `version|N` in `rules.txt`, then
    `--encode rules.txt rules.bin` and `--sign rules.bin keys/rules-private-key.txt`, upload `rules.bin` +
@@ -123,7 +126,7 @@ Requires **JDK 25** (Minecraft 26.x) and the Gradle wrapper (Gradle 9.5).
 ./gradlew build
 ```
 
-Output: `build/libs/antirat-1.2.0.jar` → `mods` folder. **Fabric API is not required.** Mod Menu is optional.
+Output: `build/libs/antirat-1.2.1.jar` → `mods` folder. **Fabric API is not required.** Mod Menu is optional.
 `./gradlew build` also runs the unit tests (`src/test`); GitHub Actions builds and tests every push
 (`.github/workflows/build.yml`) and uploads the jar as an artifact.
 

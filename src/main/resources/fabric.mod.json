@@ -8,6 +8,7 @@
     "Flori"
   ],
   "license": "MIT",
+  "icon": "assets/antirat/icon.png",
   "environment": "*",
   "entrypoints": {
     "preLaunch": [
@@ -33,5 +34,10 @@
   },
   "languageAdapters": {
     "antirat_early": "de.antirat.AntiRatEarlyAdapter"
+  },
+  "contact": {
+    "homepage": "https://github.com/DebugSticq/AntiRat",
+    "sources": "https://github.com/DebugSticq/AntiRat",
+    "issues": "https://github.com/DebugSticq/AntiRat/issues"
   }
 }

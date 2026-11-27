@@ -12,6 +12,10 @@ permissions:
 jobs:
   release:
     runs-on: ubuntu-latest
+    env:
+      # Set this once in GitHub: Settings > Secrets and variables > Actions > New repository secret
+      MODRINTH_TOKEN: ${{ secrets.MODRINTH_TOKEN }}
+      MODRINTH_PROJECT_ID: fSLNJfa0
     steps:
       - uses: actions/checkout@v4
 
@@ -41,3 +45,27 @@ jobs:
           - Standalone: double-click the jar or run \`java -jar $(basename "$JAR")\` to scan all launchers/instances.
 
           SHA-256: \`$(cut -d' ' -f1 "$JAR.sha256")\`"
+
+      - name: Publish to Modrinth
+        if: ${{ env.MODRINTH_TOKEN != '' }}
+        run: |
+          JAR=$(ls build/libs/*.jar | grep -v -- '-sources.jar' | head -n1)
+          VERSION="${GITHUB_REF_NAME#v}"
+          DATA=$(jq -n --arg p "$MODRINTH_PROJECT_ID" --arg v "$VERSION" --arg repo "$GITHUB_REPOSITORY" '{
+            name: ("AntiRat " + $v),
+            version_number: $v,
+            changelog: ("See https://github.com/" + $repo + "/releases/tag/v" + $v),
+            dependencies: [],
+            game_versions: ["26.3"],
+            version_type: "release",
+            loaders: ["fabric"],
+            featured: true,
+            project_id: $p,
+            file_parts: ["file"],
+            primary_file: "file"
+          }')
+          curl --fail-with-body -sS -X POST "https://api.modrinth.com/v2/version" \
+            -H "Authorization: $MODRINTH_TOKEN" \
+            -H "User-Agent: $GITHUB_REPOSITORY (release workflow)" \
+            --form-string "data=$DATA" \
+            -F "file=@$JAR;type=application/java-archive"
