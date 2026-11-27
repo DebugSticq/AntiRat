@@ -5,7 +5,7 @@
   "name": "AntiRat",
   "description": "Protects you from rats (account/token stealers) hidden in mods: scans every mod at startup, hides your session token from untrusted mods, blocks exfiltration targets like Discord webhooks and Telegram bots, and notifies you in-game.",
   "authors": [
-    "Flori"
+    "DebugSticq"
   ],
   "license": "MIT",
   "icon": "assets/antirat/icon.png",

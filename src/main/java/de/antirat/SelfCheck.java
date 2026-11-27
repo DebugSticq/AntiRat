@@ -43,18 +43,57 @@ public final class SelfCheck {
         return ownSha256;
     }
 
-    /** Version of this jar, read from fabric.mod.json (works without Fabric). */
+    private static volatile String version;
+
+    /**
+     * Version of this AntiRat jar. Never read "/fabric.mod.json" through the class loader: inside the game
+     * that returns the file of whichever mod comes first on the class path, not ours.
+     */
     public static String version() {
-        try (InputStream in = SelfCheck.class.getResourceAsStream("/fabric.mod.json")) {
-            if (in != null) {
-                Object v = MiniJson.parseObject(new String(in.readAllBytes(), StandardCharsets.UTF_8)).get("version");
-                if (v instanceof String s && !s.contains("$")) return s;
-            }
-        } catch (Exception ignored) {
+        String v = version;
+        if (v == null) version = v = readVersion();
+        return v;
+    }
+
+    private static String readVersion() {
+        String v = fromFabric();
+        if (v == null) v = fromOwnJar();
+        if (v == null) {
+            Package p = SelfCheck.class.getPackage();
+            v = p != null ? p.getImplementationVersion() : null;
         }
-        Package p = SelfCheck.class.getPackage();
-        String v = p != null ? p.getImplementationVersion() : null;
-        return v != null ? v : "dev";
+        return v == null || v.isBlank() || v.contains("$") ? "dev" : v;
+    }
+
+    /** Fabric's metadata for our mod id (via reflection, so the standalone scanner works without Fabric). */
+    private static String fromFabric() {
+        try {
+            Class<?> loader = Class.forName("net.fabricmc.loader.api.FabricLoader");
+            Object instance = loader.getMethod("getInstance").invoke(null);
+            Object opt = loader.getMethod("getModContainer", String.class).invoke(instance, AntiRat.MOD_ID);
+            if (!(opt instanceof java.util.Optional<?> o) || o.isEmpty()) return null;
+            Object meta = Class.forName("net.fabricmc.loader.api.ModContainer").getMethod("getMetadata").invoke(o.get());
+            Object ver = Class.forName("net.fabricmc.loader.api.metadata.ModMetadata").getMethod("getVersion").invoke(meta);
+            return (String) Class.forName("net.fabricmc.loader.api.Version").getMethod("getFriendlyString").invoke(ver);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /** fabric.mod.json inside our own jar file. */
+    private static String fromOwnJar() {
+        Path jar = ownJar();
+        if (jar == null) return null;
+        try (java.util.zip.ZipFile zip = new java.util.zip.ZipFile(jar.toFile())) {
+            java.util.zip.ZipEntry e = zip.getEntry("fabric.mod.json");
+            if (e == null) return null;
+            try (InputStream in = zip.getInputStream(e)) {
+                Map<String, Object> json = MiniJson.parseObject(new String(in.readAllBytes(), StandardCharsets.UTF_8));
+                return AntiRat.MOD_ID.equals(json.get("id")) && json.get("version") instanceof String s ? s : null;
+            }
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     /** Location of this jar, or null when running from a class folder (development). */

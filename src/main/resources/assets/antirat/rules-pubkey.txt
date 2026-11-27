@@ -1,4 +1,2 @@
-# Public key for signed online rule updates (Ed25519, X.509, Base64) - one line below this comment.
-# Empty = online rule updates are disabled. Create a key pair with:
-#     java -jar antirat-<version>.jar --keygen <folder>
-# put the printed public key here, keep the private key secret (never commit it!).
+# AntiRat rule update key
+MCowBQYDK2VwAyEAJou9KdV2NmpC3K3iQ7euVcHsm8EBh5PPbrXWch9bIBU=

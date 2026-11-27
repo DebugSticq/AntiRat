@@ -63,8 +63,8 @@ jobs:
         env:
           ISSUE_NUMBER: ${{ github.event.issue.number }}
         run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git config user.name "DebugSticq"
+          git config user.email "168932024+DebugSticq@users.noreply.github.com"
           git add src/main/rules/rules.txt
           if [ -f rules/rules.bin.sig ]; then git add rules/rules.bin rules/rules.bin.sig; fi
           git commit -m "Blocklist: add jar(s) from #$ISSUE_NUMBER"
