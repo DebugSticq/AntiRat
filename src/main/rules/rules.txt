@@ -6,8 +6,9 @@
 #   webhookhost|<host>                            only the /webhooks path of these hosts is blocked
 #   block|<host or host/path>                     connections are always blocked
 #   const|<name>|<value>                          internal strings
+#   hash|<sha256>|<comment>                       jar files that are known rats (blocklist)
 # Backslashes are literal (a single \ means one backslash).
-version|1
+version|4
 
 rule|10|EXFIL|discord.com/api/webhooks|Discord webhook URL
 rule|10|EXFIL|discordapp.com/api/webhooks|Discord webhook URL
@@ -61,6 +62,15 @@ rule|3|RECON|ip-api.com|looks up your IP address
 rule|3|RECON|ipinfo.io|looks up your IP address
 rule|3|RECON|checkip.amazonaws.com|looks up your IP address
 
+rule|5|OBFUSCATION|skidfuscator|made with the Skidfuscator obfuscator
+rule|5|OBFUSCATION|com/licel/stringer|protected with Stringer (string encryption)
+rule|4|OBFUSCATION|allatori|made with the Allatori obfuscator
+rule|4|OBFUSCATION|zelix|made with Zelix KlassMaster
+rule|5|OBFUSCATION|superblaubeere27|made with the superblaubeere27 obfuscator
+rule|5|OBFUSCATION|branchlock|made with the Branchlock obfuscator
+rule|4|OBFUSCATION|paramorphism|made with the Paramorphism obfuscator
+rule|4|OBFUSCATION|bozar|made with the Bozar obfuscator
+
 webhookhost|discord.com
 webhookhost|discordapp.com
 webhookhost|guilded.gg
@@ -98,4 +108,97 @@ const|tokenkey|accessToken
 const|sourcemethods|getAccessToken,getSessionId,getLaunchArguments
 const|sanitizer|joinServer
 const|multimclaunchers|PrismLauncher,PolyMC,MultiMC
+const|shellmarkers|cmd,cmd.exe,powershell,powershell.exe,pwsh,schtasks,schtasks.exe,reg,reg.exe,wscript,cscript,mshta,rundll32,regsvr32,/bin/sh,/bin/bash,bash,sh,curl,wget,certutil,bitsadmin
+const|shellduplicates|powershell
+const|persistmarkers|Start Menu\Programs\Startup,Start Menu/Programs/Startup,CurrentVersion\Run,LaunchAgents,.config/autostart,crontab,/etc/cron,systemd/user
 const|webhookbase|https://discord.com/api/webhooks/
+
+# known rats (SHA-256 of the jar) - add via signed rule updates
+
+# Known rats from public research (see docs/known-rats.md). SHA-256, or SHA-1 for older reports.
+hash|05b143fd7061bdd317bd42c373c5352bec351a44fa849ded58236013126d2963|Stargazers: stage 1 JAR (fake Forge mod, e.g. Oringo/Taunahi) [Check Point Research – Stargazers Ghost Network (2025-06-18)]
+hash|9ca41431df9445535b96a45529fce9f9a8b7f26c08ac8989a57787462da3342f|Stargazers: stage 1 JAR (fake Forge mod, e.g. Oringo/Taunahi) [Check Point Research – Stargazers Ghost Network (2025-06-18)]
+hash|c5936514e05e8b1327f0df393f4d311afd080e5467062151951e94bbd7519703|Stargazers: stage 1 JAR (fake Forge mod, e.g. Oringo/Taunahi) [Check Point Research – Stargazers Ghost Network (2025-06-18)]
+hash|9a678140ce41bdd8c02065908ee85935e8d01e2530069df42856a1d6c902bae1|Stargazers: stage 1 JAR (fake Forge mod, e.g. Oringo/Taunahi) [Check Point Research – Stargazers Ghost Network (2025-06-18)]
+hash|4c8a6ad89c4218507e27ad6ef4ddadb6b507020c74691d02b986a252fb5dc612|Stargazers: stage 2 JAR (Java stealer, MixinLoader) [Check Point Research – Stargazers Ghost Network (2025-06-18)]
+hash|51e423e8ab1eb49691d8500983f601989286f0552f444f342245197b74bc6fcf|Stargazers: stage 2 JAR (Java stealer, MixinLoader) [Check Point Research – Stargazers Ghost Network (2025-06-18)]
+hash|5d80105913e42efe58f4c325ac9b7c89857cc67e1dcab9d99f865a28ef084b37|Stargazers: stage 2 JAR (Java stealer, MixinLoader) [Check Point Research – Stargazers Ghost Network (2025-06-18)]
+hash|97df45c790994bbe7ac1a2cf83d42791c9d832fa21b99c867f5b329e0cc63f64|Stargazers: stage 2 JAR (Java stealer, MixinLoader) [Check Point Research – Stargazers Ghost Network (2025-06-18)]
+hash|4c944b07832d5c29e7b499d9dd17a3d71f0fd918ab68694d110cbb8523b8af49|Stargazers: stage 2 JAR (Java stealer, MixinLoader) [Check Point Research – Stargazers Ghost Network (2025-06-18)]
+hash|5590eaa4f11a6ed4351bc983e47d9dfd91245b89f3108bfd8b7f86e40d00b9fa|Stargazers: stage 2 JAR (Java stealer, MixinLoader) [Check Point Research – Stargazers Ghost Network (2025-06-18)]
+hash|33677ca0e4c565b1f34baa74a79c09a3b690bf41|fractureiser: infected 'Skyblock Core' [fractureiser-investigation – docs/tech.md]
+hash|2db855a7f40c015f8c9ca7cbab69e1f1aafa210b|fractureiser: infected 'Dungeonz' [fractureiser-investigation – docs/tech.md]
+hash|284a4449e58868036b2bafdfb5a210fd0480ef4a|fractureiser: infected 'Haven Elytra' [fractureiser-investigation – docs/tech.md]
+hash|0c6576bdc6d1b92d581c18f3a150905ad97fa080|fractureiser: infected 'Vault Integrations' [fractureiser-investigation – docs/tech.md]
+hash|c55c3e9d6a4355f36b0710ab189d5131a290df26|fractureiser: infected 'AutoBroadcast' [fractureiser-investigation – docs/tech.md]
+hash|32536577d5bb074abd493ad98dc12ccc86f30172|fractureiser: infected 'Museum Curator Advanced' [fractureiser-investigation – docs/tech.md]
+hash|a4b6385d1140c111549d95eab25cb51922eefba2|fractureiser: infected 'Display Entity Editor' [fractureiser-investigation – docs/tech.md]
+hash|1d1aaccdc13244e980c0c024610ecc77ea2674a33a52129edf1bb4ce3b2cc2fc|fractureiser: infected 'Floating Damage' [fractureiser-investigation – docs/tech.md]
+hash|dc43c4685c3f47808ac207d1667cc1eb915b2d82|fractureiser: stage 1 dl.jar [fractureiser-investigation – docs/tech.md]
+hash|52d08736543a240b0cbbbf2da03691ae525bb119|fractureiser: stage 2 lib.jar / libWebGL64.jar [fractureiser-investigation – docs/tech.md]
+hash|6ec85c8112c25abe4a71998eb32480d266408863|fractureiser: stage 2 lib.jar (earlier upload) [fractureiser-investigation – docs/tech.md]
+hash|c2d0c87a1fe99e3c44a52c48d8bcf65a67b3e9a5|fractureiser: stage 3 client.jar [fractureiser-investigation – docs/tech.md]
+hash|e299bf5a025f5c3fff45d017c3c2f467fa599915|fractureiser: stage 3 client.jar [fractureiser-investigation – docs/tech.md]
+hash|b0752dcf01d56f420cb084c84b641b9c132e8a73|fractureiser: infected jar (Trojan.Java.Fractureiser.D) [Bitdefender Labs – fractureiser]
+hash|282adb0edc52ce955932de48ef06df36e1050ada|fractureiser: infected jar (Trojan.Java.Fractureiser.L) [Bitdefender Labs – fractureiser]
+hash|e50eadd3293e35e60e89d1914bbc67ab597c8721|fractureiser: infected jar (Trojan.Java.Fractureiser.S) [Bitdefender Labs – fractureiser]
+hash|2de8f42871213f17771be2943e5f9da3b0a94ad2|fractureiser: infected jar (Trojan.Java.Fractureiser.A) [Bitdefender Labs – fractureiser]
+hash|2003869ed68eaa053f63bf6a5093050f52d520da877c017a4f62658000bba2a3|Myth Stealer: MythStealer.jar – fake 'Lithium Extras' mod (dropper) [Cyber Security News – Myth Stealer IOC table]
+hash|bd4eb81a12526daa040ceccc14135006dfd9792e7c21ec5fab9c2cb0400f6718|Myth Stealer: client.jar – Myth Stealer 3.2-FIX payload [devmihaylov – Myth Stealer (Medium, 2026-09)]
+hash|2c35516cc63322142b89ec6dd3feab357005f4390b276880d5a61d4fd8e76242|WeedHack: Hide_Item_Frame-1.0.32.jar – trojanized Fabric mod [pog5 – weedhack-analysis (GitHub)]
+hash|91b150fa49060acb1efd67cfe5e952580a36953d53c75491781cd8f0556e5508|WeedHack: Module.jar – stage 2 [pog5 – weedhack-analysis (GitHub)]
+hash|f91714f89616002c6c1411233470f58e74fad7cb5a7da6f77aa6082f5d2e8771|WeedHack / LoaderClient: stage 1 Fabric mod (LoaderClient) [DarkAtlas – LoaderClient / WeedHack (2026-06)]
+hash|e7d1346153b49ce403687bbd0ddbf1db63de6808d64ea2812ea48ef0cfe7cf2a|WeedHack / LoaderClient: stage 2 (JNIC-compiled Module.jar) [DarkAtlas – LoaderClient / WeedHack (2026-06)]
+hash|f2100e1f73477bc565f8909e069942dac1f884654ed4ba213ca9a84b1e761ab8|WeedHack: Glazed_Addon-1.0.0.jar – stage 1 [McAfee Labs – WeedHack MaaS (2026-06)]
+hash|d3f2464ae0e48218e1d48bdfab8301ee5236f7624adcdba1720dc27058461076|WeedHack: paper-rig-mod-new.jar – stage 1 [McAfee Labs – WeedHack MaaS (2026-06)]
+hash|b982fbafa954a8dcf7cfcffe31bcf75a86b052b1f01cf535ffcafd2c48a56b60|WeedHack: RadiumClient.jar – stage 1 [McAfee Labs – WeedHack MaaS (2026-06)]
+hash|29546a03e07bfeb3025313b12671c758ced1c4921a4bc859a7ab40ec52584cdb|WeedHack: Radium-1.0.0 (1).jar – stage 1 [McAfee Labs – WeedHack MaaS (2026-06)]
+hash|d81b98a69363d8d994ef553beeb5e15384ed32f0e343708b73c7e6b313b9aace|WeedHack: Bedrockfinder-1.0.0.jar – stage 1 [McAfee Labs – WeedHack MaaS (2026-06)]
+hash|f790346bece8e448313f701586cc7fd18291dfda721aae8d86ebfacf14055645|WeedHack: 4e client 1.21.11.jar – stage 1 [McAfee Labs – WeedHack MaaS (2026-06)]
+hash|5f7680feccc15814299df3c3c11e9b1c4f33069aac5a19c03b87e15f30c2312b|WeedHack: AutoRynek-1.21.4.jar – stage 1 [McAfee Labs – WeedHack MaaS (2026-06)]
+hash|256b5b5d0524c442261028767b94f7188b0b81663b50c63300fca7733a04ea7d|WeedHack: donutsmp-duper-1.0.0.jar – stage 1 [McAfee Labs – WeedHack MaaS (2026-06)]
+hash|e123d1f7cbea562237f7a5f50638d148fb58048c9ad095e0b0ad52e43bfedad0|WeedHack: GodMode-2.8.1.jar – stage 1 [McAfee Labs – WeedHack MaaS (2026-06)]
+hash|d468983f98ff100ad8fd613315af4c88d67bec76782b66b260c413c587987bf0|WeedHack: krypton-cracked-1.0.0.jar – stage 1 [McAfee Labs – WeedHack MaaS (2026-06)]
+hash|ef31bb219b84744e02f90947f31a25958b2b34524ed3795799ed6eff876e4bcd|WeedHack: krypton-cracked-1.0.01.jar – stage 1 [McAfee Labs – WeedHack MaaS (2026-06)]
+hash|5d537a058ec19e6ceea593738f122b777d866042ea0bad194539757de13c46f4|WeedHack: Example-1.0.0.jar – stage 1 [McAfee Labs – WeedHack MaaS (2026-06)]
+hash|697ee941abee202d8e84e5e3fed8b9f34eea8772ee56dc867fce017507a5eeaf|WeedHack: Krypton-1.0.0.jar – stage 1 [McAfee Labs – WeedHack MaaS (2026-06)]
+hash|f9a6911e8d9130c779db2e79f901d75d90f9e3ad08c36e7fb927959b7d988bae|WeedHack: Vapev4-1.21.11.jar – stage 1 [McAfee Labs – WeedHack MaaS (2026-06)]
+hash|86f8c0a92eb9aba3c3416667361652a9e11b6ddc1119bb5b3564bc107b950ddb|WeedHack: Example-1.0.0.jar – stage 1 [McAfee Labs – WeedHack MaaS (2026-06)]
+hash|790ff5cda1668e7aa390fbb1682a4d578195aa40542f64b7b6d56a6eccde12c9|WeedHack: Donutdupeworking-1.21.11.jar – stage 1 [McAfee Labs – WeedHack MaaS (2026-06)]
+hash|db533717da686f3b76b9de85ecd80d326a14572056a33d31f794bffbffd96c26|WeedHack: opticam-1.0.0.jar – stage 1 [McAfee Labs – WeedHack MaaS (2026-06)]
+hash|8b53f53f72b8fef755666b6f239c06a69a9940e1b9f5d19e022150750035fa80|WeedHack: Nightsoulv2-1.21.11.jar – stage 1 [McAfee Labs – WeedHack MaaS (2026-06)]
+hash|6b2218999ac27f6085cb02f693a3c99bd6abedfc20e00e22709e526015c89f4e|WeedHack: asdasd-1.21.111.jar – stage 1 [McAfee Labs – WeedHack MaaS (2026-06)]
+hash|9682adf40a3621ffe5e1b426c5b90d0ed70e663738857bb4d18d37d93bbd4e6c|WeedHack: dupe_bypass_1.21.11-1.21.11.jar – stage 1 [McAfee Labs – WeedHack MaaS (2026-06)]
+hash|3951533d56803cd5d708014b4eed7e30349b4c4ba43f7d843133b3a5e2992ce6|WeedHack: elevator.jar – stage 2 [McAfee Labs – WeedHack MaaS (2026-06)]
+hash|37bcec9ba357a2cb13a4f0f910e40f01e33973a5d637a3487c298105ae1ff22b|WeedHack: Module.jar – stage 2 [McAfee Labs – WeedHack MaaS (2026-06)]
+hash|08a64523d7a05defb6cc5c87df340d76f9ef7ccc9623a0d338981be4cd9cd6c7|WeedHack: module.jar – stage 2 [McAfee Labs – WeedHack MaaS (2026-06)]
+hash|36a89f65fe2d693a094b51495f3a84d0f4f2ae7276649952d6f78c85282e6f6d|WeedHack: Module.jar – stage 2 [McAfee Labs – WeedHack MaaS (2026-06)]
+hash|d4918dbf7ada4883d89a01dcf5332413b7773b12d0e479f2cf502e3245c93720|WeedHack: elevator.jar – stage 2 [McAfee Labs – WeedHack MaaS (2026-06)]
+hash|cf9bc0a3e01a7b466bc35dbf88563adf61c884ad5fb2b28afd1298a5f723f370|WeedHack: SecurityManager.jar – stage 3 [McAfee Labs – WeedHack MaaS (2026-06)]
+hash|d28bc760f0b80905ea199809ad7ebfc73ab12aeab0ad3ee2dd11990657d2d9eb|WeedHack: SecurityManager.jar – stage 3 [McAfee Labs – WeedHack MaaS (2026-06)]
+hash|7f69a67316872186fd440b4126a77c419f14b459542181c5e12feb49a223fd39|WeedHack: SecurityManager.jar – stage 3 [McAfee Labs – WeedHack MaaS (2026-06)]
+hash|902cb8bfa3863df299ac804dc77e3e9366658b2b3c2ec5d3a1bdaf2e52520ce5|WeedHack: SecurityManager.jar – stage 3 [McAfee Labs – WeedHack MaaS (2026-06)]
+hash|2a5baf86a3e982eb557dffffabb619c9e80581d41cdc4b85b06367b588647a7d|WeedHack: SecurityManager.jar – stage 3 [McAfee Labs – WeedHack MaaS (2026-06)]
+hash|ea595940815a11901bd99214b26d9528034f7182bd6c3bf2fe3179ac92e00afc|WeedHack: component.jar – stage 4 [McAfee Labs – WeedHack MaaS (2026-06)]
+hash|dba9908f63f5f32405f7a728f37979e743814532378cabc4f0e9f24c34197c60|WeedHack: component.jar – stage 4 [McAfee Labs – WeedHack MaaS (2026-06)]
+hash|77dd1dd9b12699c64ab31c0140b28c70339014a0969f3bb7a79068f5b8f3f34a|WeedHack: component.jar – stage 4 [McAfee Labs – WeedHack MaaS (2026-06)]
+hash|32e743d1e3957f35651a9d15a83bc128b82108c17b0fa64d63fa98b1d326fc9d|WeedHack: component.jar – stage 4 [McAfee Labs – WeedHack MaaS (2026-06)]
+hash|a81ba29e550beae21fff69bfe0478249eb7078b173f9cf2040d74df299fc9d5b|WeedHack: component.jar – stage 4 [McAfee Labs – WeedHack MaaS (2026-06)]
+hash|d707e48f44fb0580201b7878b0c3e707b6f0629b7d927cc9f03dd574c49556ef|SilentNET: xw3dj4.exe (actually a JAR) – Java loader [Malwation – Inside SilentNET (2026-10/11)]
+hash|be181fda1892fb98a22967486f153b70b2435c01c88229070b1a830c7620d0c7|SilentNET: KrispyClient-1.21.11.jar – trojanized cheat client [Malwation – Inside SilentNET (2026-10/11)]
+hash|6936dc93d7ff405bdb88e808f91330a18326de46da7a9bd1599c0666c0021fd8|SilentNET: 4eClient-1.21.jar – trojanized cheat client [Malwation – Inside SilentNET (2026-10/11)]
+hash|2be8883b922700fb70e170b76a8892ff16df3cd98da1c157d41694699d9bfd7d|SilentNET: DqrkisClient-1.21.11.jar – trojanized cheat client [Malwation – Inside SilentNET (2026-10/11)]
+hash|0b1ecf0c0fe1a9b12bb069648e1b3c758e7187c3bceb0097bcaea3f2ea61640f|SilentNET: GrimClient-1.21.11.jar – trojanized cheat client [Malwation – Inside SilentNET (2026-10/11)]
+hash|6852a8d5b1f77d33c61f781227372f94e889bfc18b767519bc51341483857660|SilentNET: LarpClient-1.21.11.jar – trojanized cheat client [Malwation – Inside SilentNET (2026-10/11)]
+hash|216280939f26f9860c0c1b0f426582bfa79dd2fe34bddac726b6e718b99f23b6|SilentNET: WaterClient-1.21.11.jar – trojanized cheat client [Malwation – Inside SilentNET (2026-10/11)]
+hash|f8d4565070892bf89d86c72e0b5b6eed4ef1b3615e47df246f57db43e187b794|SilentNET: AnubisClient-1.21.11.jar – trojanized cheat client [Malwation – Inside SilentNET (2026-10/11)]
+hash|64ae4dc18d3ff543bac7bb4eea180e2bcd438fd2cb573905d1fe3ad40bc6e6e9|SilentNET: 67client-1.21.11.jar – trojanized cheat client [Malwation – Inside SilentNET (2026-10/11)]
+hash|29cea1720479b5e7e692d4e1021c863179f3b8cfea0a7133df0aa9dc7cb9570d|SilentNET: ClarityClient-26.1.2.jar – trojanized cheat client [Malwation – Inside SilentNET (2026-10/11)]
+hash|b392cfe229033d34ac873353e6ccabfbe83f0fdc3d325dbeb61ffdb26576fdf7|SilentNET: GoobaaClient-1.21.11.jar – trojanized cheat client [Malwation – Inside SilentNET (2026-10/11)]
+hash|a368f5dbaf842d673adcc1dee6805bdb415b30cf7301550fd84949f73f02c526|SilentNET: OrchardClient-1.21.11.jar – trojanized cheat client [Malwation – Inside SilentNET (2026-10/11)]
+hash|618cd001c2cf432346bc6beb98236cbfcf7feb50ceb2dfd43c6f0e58872dee67|WeedHack: Mod.jar – stage 1 (reporter 0xresetti) [MalwareBazaar (abuse.ch) sample page]
+hash|fbb4c502125448d2cb622eca86918c91a480c5d194051c16b838a21c5806cd3f|Minecraft stealer: jar tagged minecraft/stealer (reporter 0xresetti) [MalwareBazaar (abuse.ch) sample page]
+hash|e8744f1a3e8aa7449402ec2f4cbc3cc176d07424cb3535c1542dbeac6a65ee42|SilentNET: KrLoader.jar – Fabric mod (reporter wok) [MalwareBazaar (abuse.ch) sample page]
+hash|f72cecb79c59fc50cde41400d9ca422d303cd444769e7ec9423889136a7a93aa|SilentNET: Minecraft mod with EtherHiding dead-drop (reporter GhostTypes) [MalwareBazaar (abuse.ch) sample page]
+hash|cffee7c324a82364ee061e2d6db57c99c980be87232ea8a10a47d3956672fa1b|agent77: Fabric/Forge/NeoForge RAT dropper (reporter 0xvuln0) [MalwareBazaar (abuse.ch) sample page]
+hash|fa9c0c3c5e3ceff3c5faa0db72a405d76cafa872417e4338d7d5873745614442|SilentNET: Krypton client RAT, qProtect (reporter 0xvuln0) [MalwareBazaar (abuse.ch) sample page]

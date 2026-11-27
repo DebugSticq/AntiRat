@@ -22,7 +22,7 @@ public final class ModrinthVerifier {
     }
 
     private static final URI ENDPOINT = URI.create("https://api.modrinth.com/v2/version_files");
-    private static final String USER_AGENT = "AntiRat/1.1 (Minecraft mod security scanner)";
+    private static final String USER_AGENT = "AntiRat (Minecraft mod security scanner)";
 
     private ModrinthVerifier() {}
 

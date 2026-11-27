@@ -61,6 +61,12 @@ final class NetworkGuard extends ProxySelector {
         }
     }
 
+    /** True if our selector is still the JVM-wide default (another mod could have replaced it). */
+    static boolean isActive() {
+        NetworkGuard g = installed;
+        return g != null && ProxySelector.getDefault() == g;
+    }
+
     static int blockedCount() {
         return blockedCount;
     }

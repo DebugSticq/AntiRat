@@ -21,7 +21,6 @@ public final class HostsScreen extends BaseScreen {
 
     private EditBox input;
     private String draft = "";
-    private int page;
 
     public HostsScreen(Screen parent) {
         super("AntiRat - Hosts", parent);
@@ -52,7 +51,7 @@ public final class HostsScreen extends BaseScreen {
         cfg.allowedHosts.forEach(h -> entries.add(new Entry(true, h)));
         cfg.extraBlockedHosts.forEach(h -> entries.add(new Entry(false, h)));
         int perPage = Math.max(2, (height - y - ROW * 2 - 8) / ROW);
-        int pages = Math.max(1, (entries.size() + perPage - 1) / perPage);
+        pages = Math.max(1, (entries.size() + perPage - 1) / perPage);
         page = Math.min(page, pages - 1);
         if (entries.isEmpty()) {
             label(l, y, 310, "§7" + Lang.t("hosts.none"), null);

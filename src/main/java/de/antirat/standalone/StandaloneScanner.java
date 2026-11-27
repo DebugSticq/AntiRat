@@ -125,7 +125,7 @@ public final class StandaloneScanner {
             }
         }
         for (JarResult r : todo) {
-            if (r.sha256 != null && blocked.contains(r.sha256)) {
+            if (Blocklist.matches(blocked, r.sha1, r.sha256)) {
                 r.score += 100;
                 r.findings.add(0, "[external] KNOWN RAT: file hash is on the blocklist (+100)");
             }

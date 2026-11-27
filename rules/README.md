@@ -20,7 +20,13 @@ AntiRat only accepts an update if the signature matches the public key built int
 
 1. Edit `src/main/rules/rules.txt` and bump `version|N`.
 2. Encode + sign into this folder (commands above), commit and push.
-3. Users enable updates by setting in `config/antirat.json`:
-   `"rulesUpdateUrl": "https://raw.githubusercontent.com/DebugSticq/AntiRat/main/rules/"`
+3. Installed copies check this folder by default (`rulesUpdateUrl` empty). Users can point it elsewhere or set it to `"off"`.
+
+## Automatic blocklist updates
+
+Add the private key as the repository secret `RULES_SIGNING_KEY` (Settings → Secrets and variables → Actions).
+Then labelling a mod report `confirmed-rat` makes the `rules-update` workflow add the reported SHA-256 to
+`src/main/rules/rules.txt`, bump the version, sign `rules.bin` here and comment on the issue.
+Without the secret only `rules.txt` is updated (the hash ships with the next release).
 
 There is no `rules.bin` here yet - it appears once the first signed update is published.

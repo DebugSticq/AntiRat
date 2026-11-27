@@ -24,7 +24,6 @@ public final class TrustedModsScreen extends BaseScreen {
                          AntiRat.ScanResult result) {}
 
     private final List<Entry> entries = new ArrayList<>();
-    private int page;
 
     public TrustedModsScreen(Screen parent) {
         super("AntiRat - Trusted mods", parent);
@@ -53,7 +52,7 @@ public final class TrustedModsScreen extends BaseScreen {
         y += row + 4;
 
         int perPage = Math.max(3, (height - y - row * 2 - 8) / row);
-        int pages = Math.max(1, (entries.size() + perPage - 1) / perPage);
+        pages = Math.max(1, (entries.size() + perPage - 1) / perPage);
         page = Math.min(page, pages - 1);
 
         if (cfg == null || entries.isEmpty()) {

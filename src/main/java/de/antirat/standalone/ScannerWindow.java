@@ -82,6 +82,17 @@ final class ScannerWindow {
 
     private void build() {
         frame.setTitle("AntiRat Scanner " + IssueReport.version() + " - " + Lang.t("sa.rules", RuleSet.get().version));
+        de.antirat.SelfCheck.start(modrinth, null, () -> SwingUtilities.invokeLater(() -> {
+            String txt = Lang.t("sa.integrity", Lang.t("self.int." + de.antirat.SelfCheck.integrity().name().toLowerCase(java.util.Locale.ROOT)));
+            String newer = de.antirat.SelfCheck.newerVersion();
+            if (newer != null) txt += " | " + Lang.t("self.updateShort", newer, de.antirat.SelfCheck.version());
+            frame.setTitle(frame.getTitle() + "  |  " + txt);
+            var i = de.antirat.SelfCheck.integrity();
+            if (i == de.antirat.SelfCheck.Integrity.MODIFIED || i == de.antirat.SelfCheck.Integrity.UNKNOWN_VERSION) {
+                javax.swing.JOptionPane.showMessageDialog(frame, Lang.t("self.fakeDetails", de.antirat.SelfCheck.version(),
+                        de.antirat.SelfCheck.ownSha256(), de.antirat.SelfCheck.repo()), Lang.t("self.fakeTitle"), javax.swing.JOptionPane.WARNING_MESSAGE);
+            }
+        }));
         frame.setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
         frame.setLayout(new BorderLayout(6, 6));
 

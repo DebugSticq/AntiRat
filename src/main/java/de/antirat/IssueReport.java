@@ -33,8 +33,7 @@ public final class IssueReport {
     }
 
     public static String version() {
-        String v = IssueReport.class.getPackage() != null ? IssueReport.class.getPackage().getImplementationVersion() : null;
-        return v != null ? v : "dev";
+        return SelfCheck.version();
     }
 
     public static String title(ModInfo m) {

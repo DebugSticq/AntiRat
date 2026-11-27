@@ -11,7 +11,6 @@ import java.util.List;
 /** History of everything AntiRat blocked or flagged in this session. */
 public final class AlertsScreen extends BaseScreen {
 
-    private int page;
 
     public AlertsScreen(Screen parent) {
         super("AntiRat - Alerts", parent);
@@ -26,7 +25,7 @@ public final class AlertsScreen extends BaseScreen {
         y += ROW + 4;
 
         int perPage = Math.max(3, (height - y - ROW * 2 - 8) / ROW);
-        int pages = Math.max(1, (alerts.size() + perPage - 1) / perPage);
+        pages = Math.max(1, (alerts.size() + perPage - 1) / perPage);
         page = Math.min(page, pages - 1);
 
         if (alerts.isEmpty()) {

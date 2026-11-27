@@ -46,6 +46,9 @@ public final class FlowAnalyzer {
         final Set<String> strings = new HashSet<>();
         final List<Integer> indyBootstraps = new ArrayList<>();
         boolean directSink;
+        boolean startsProcess;
+        boolean writesFiles;
+        final List<String> decryptTargets = new ArrayList<>();
 
         MethodInfo(String owner, String name, String desc, boolean library) {
             this.owner = owner;
@@ -92,25 +95,38 @@ public final class FlowAnalyzer {
         }
         if (direct.isEmpty()) return List.of();
 
-        // 2) tainted fields: written by a direct source
-        Set<String> taintedFields = new HashSet<>();
-        for (MethodInfo m : direct) taintedFields.addAll(m.fieldsWritten);
-
-        // 3) source-like: direct, reads a tainted field, or calls a String-returning direct source (wrapper)
+        // 2+3) propagate until nothing changes:
+        //   - fields written by a (non-sanitized) source are tainted
+        //   - a method reading a tainted field is a source
+        //   - a method calling a non-sanitized source that returns a value (String, objects, collections) is a source
         Set<MethodInfo> sources = new HashSet<>(direct);
-        for (MethodInfo m : methods.values()) {
-            if (sources.contains(m)) continue;
-            for (String f : m.fieldsRead) {
-                if (taintedFields.contains(f)) {
-                    sources.add(m);
-                    break;
-                }
+        Set<String> taintedFields = new HashSet<>();
+        boolean changed = true;
+        for (int round = 0; changed && round < 8; round++) {
+            changed = false;
+            for (MethodInfo m : sources) {
+                if (!m.callNames.contains(sanitizer)) taintedFields.addAll(m.fieldsWritten);
             }
-            if (sources.contains(m)) continue;
-            for (MethodInfo callee : callees(m)) {
-                if (direct.contains(callee) && callee.desc.endsWith(")Ljava/lang/String;")) {
+            for (MethodInfo m : methods.values()) {
+                if (sources.contains(m)) continue;
+                boolean src = false;
+                for (String f : m.fieldsRead) {
+                    if (taintedFields.contains(f)) {
+                        src = true;
+                        break;
+                    }
+                }
+                if (!src) {
+                    for (MethodInfo callee : callees(m)) {
+                        if (sources.contains(callee) && !callee.callNames.contains(sanitizer) && returnsObject(callee.desc)) {
+                            src = true;
+                            break;
+                        }
+                    }
+                }
+                if (src) {
                     sources.add(m);
-                    break;
+                    changed = true;
                 }
             }
         }
@@ -132,6 +148,12 @@ public final class FlowAnalyzer {
             if (readsTaint && reachesSink(m, 0, memo, new HashSet<>())) flows.add(new Flow(m.owner + "." + m.name, m.library));
         }
         return flows;
+    }
+
+    /** Return type is a reference type (String, collections, JSON objects, ...), i.e. can carry the token. */
+    private static boolean returnsObject(String desc) {
+        int i = desc.indexOf(')');
+        return i >= 0 && i + 1 < desc.length() && (desc.charAt(i + 1) == 'L' || desc.charAt(i + 1) == '[');
     }
 
     private static boolean isDirectSource(MethodInfo m, Set<String> sourceMethods, String tokenField, String cmdProp) {
@@ -177,6 +199,84 @@ public final class FlowAnalyzer {
             if (l != null && !cls.equals(m.owner)) out.addAll(l);
         }
         return out;
+    }
+
+    /** Typical signatures of string-decryption helpers inserted by obfuscators. */
+    private static final Set<String> DECRYPT_DESCRIPTORS = Set.of(
+            "(II)Ljava/lang/String;", "(Ljava/lang/String;I)Ljava/lang/String;", "(Ljava/lang/String;II)Ljava/lang/String;",
+            "(Ljava/lang/String;J)Ljava/lang/String;", "([BI)Ljava/lang/String;", "(III)Ljava/lang/String;",
+            "(Ljava/lang/String;Ljava/lang/String;I)Ljava/lang/String;");
+
+    static boolean isProcessStart(String owner, String name) {
+        return (owner.equals("java/lang/Runtime") && name.equals("exec"))
+                || (owner.equals("java/lang/ProcessBuilder") && (name.equals("start") || name.equals("<init>")));
+    }
+
+    static boolean isFileWrite(String owner, String name) {
+        return switch (owner) {
+            case "java/nio/file/Files" -> name.equals("write") || name.equals("writeString") || name.equals("copy")
+                    || name.equals("move") || name.equals("newOutputStream") || name.equals("newBufferedWriter");
+            case "java/io/FileOutputStream", "java/io/FileWriter", "java/io/PrintWriter", "java/io/RandomAccessFile" -> name.equals("<init>");
+            default -> false;
+        };
+    }
+
+    /** Methods that start a shell / system tool with typical malware commands (from the encoded rules). */
+    public List<Flow> findShellCommands() {
+        Set<String> markers = lowerSet(RuleSet.get().constant("shellmarkers"));
+        List<Flow> out = new ArrayList<>();
+        for (MethodInfo m : methods.values()) {
+            if (!m.startsProcess) continue;
+            for (String s : m.strings) {
+                String t = s.trim().toLowerCase(java.util.Locale.ROOT);
+                if (markers.contains(t) || markers.stream().anyMatch(k -> t.startsWith(k + " "))) {
+                    out.add(new Flow(m.owner + "." + m.name, m.library));
+                    break;
+                }
+            }
+        }
+        return out;
+    }
+
+    /** Methods that write files AND reference autostart locations (from the encoded rules). */
+    public List<Flow> findPersistenceWrites() {
+        Set<String> markers = lowerSet(RuleSet.get().constant("persistmarkers"));
+        List<Flow> out = new ArrayList<>();
+        for (MethodInfo m : methods.values()) {
+            if (!m.writesFiles && !m.startsProcess) continue;
+            for (String s : m.strings) {
+                String t = s.toLowerCase(java.util.Locale.ROOT);
+                if (markers.stream().anyMatch(t::contains)) {
+                    out.add(new Flow(m.owner + "." + m.name, m.library));
+                    break;
+                }
+            }
+        }
+        return out;
+    }
+
+    /**
+     * Obfuscators route (almost) every string constant through one decryption method of the mod itself.
+     * @return number of calls to the most-called mod-internal string-decryption-like method (non-library code)
+     */
+    public int stringDecryptCalls() {
+        Map<String, Integer> perTarget = new HashMap<>();
+        for (MethodInfo m : methods.values()) {
+            if (m.library) continue;
+            for (String t : m.decryptTargets) {
+                String owner = t.substring(0, t.lastIndexOf('.', t.indexOf('(')));
+                if (byClass.containsKey(owner)) perTarget.merge(t, 1, Integer::sum);
+            }
+        }
+        int max = 0;
+        for (int v : perTarget.values()) max = Math.max(max, v);
+        return max;
+    }
+
+    private static Set<String> lowerSet(String csv) {
+        Set<String> s = new HashSet<>();
+        for (String x : csv.split(",")) if (!x.isBlank()) s.add(x.trim().toLowerCase(java.util.Locale.ROOT));
+        return s;
     }
 
     static boolean isSinkCall(String owner, String name) {
@@ -318,6 +418,8 @@ public final class FlowAnalyzer {
                         if (arg > 0 && arg < tag.length && tag[arg] == 15) {
                             String[] ref = memberRef(rb[arg]);
                             if (ref != null) m.lambdaTargets.add(ref[0] + "." + ref[1] + ref[2]);
+                        } else if (arg > 0 && arg < tag.length && tag[arg] == 8 && utf[ra[arg]] != null) {
+                            m.strings.add(utf[ra[arg]]); // string concatenation recipe constants
                         }
                     }
                 }
@@ -347,6 +449,9 @@ public final class FlowAnalyzer {
                             m.calls.add(r[0] + "." + r[1]);
                             m.callNames.add(r[1]);
                             if (isSinkCall(r[0], r[1])) m.directSink = true;
+                            if (isProcessStart(r[0], r[1])) m.startsProcess = true;
+                            if (isFileWrite(r[0], r[1])) m.writesFiles = true;
+                            if (op == 0xb8 && DECRYPT_DESCRIPTORS.contains(r[2])) m.decryptTargets.add(r[0] + "." + r[1] + r[2]);
                         }
                     }
                     case 0xba -> {

@@ -49,6 +49,13 @@ public final class ScanEngine {
     private final Map<Rule, Hit> hits = new LinkedHashMap<>();
     private final Set<String> webhooks = new java.util.LinkedHashSet<>();
     private final FlowAnalyzer flow = new FlowAnalyzer();
+    private int obfuscatedClassNames;
+    private int confusableIdentifiers;
+    private int malformedClasses;
+    private static final Pattern CONFUSABLE = Pattern.compile("^(?:[Il1]{6,}|[O0o]{6,}|[_$]{4,})$");
+    private static final java.util.Set<String> EXECUTABLE_EXT = java.util.Set.of(
+            ".exe", ".bat", ".cmd", ".ps1", ".vbs", ".vbe", ".js", ".jse", ".wsf", ".scr", ".msi", ".com", ".hta", ".lnk");
+    private static final java.util.Set<String> NATIVE_EXT = java.util.Set.of(".dll", ".so", ".dylib", ".jnilib");
 
     /** Scans all .class files (and hidden jars) below the given roots. */
     public static Result scanRoots(List<Path> roots) {
@@ -60,7 +67,10 @@ public final class ScanEngine {
                     try {
                         if (name.endsWith(".class")) {
                             if (Files.size(p) <= MAX_CLASS_SIZE) engine.acceptClass(Files.readAllBytes(p), name);
-                        } else if (name.endsWith(".jar") && !name.startsWith("META-INF/jars/")) {
+                        } else if (!name.endsWith(".jar")) {
+                            engine.inspectResource(p, name);
+                        }
+                        if (name.endsWith(".jar") && !name.startsWith("META-INF/jars/")) {
                             engine.add(ScanRules.EMBEDDED_JAR, name, false, false);
                             try (InputStream in = Files.newInputStream(p)) {
                                 engine.acceptZip(in, name, 1);
@@ -94,12 +104,16 @@ public final class ScanEngine {
         String cls = path.endsWith(".class") ? path.substring(0, path.length() - 6) : path;
         boolean library = isLibraryPath(cls);
         flow.accept(bytes, library);
+        if (!library && !isWellFormed(bytes)) malformedClasses++;
+        String simple = cls.substring(cls.lastIndexOf('/') + 1);
+        if (!library && (CONFUSABLE.matcher(simple).matches() || !cls.chars().allMatch(ch -> ch < 0x80))) obfuscatedClassNames++;
         List<String> strings = constantPoolStrings(bytes);
 
         boolean hasTokenName = false;
         String tokenField = RuleSet.get().constant("tokenkey");
         boolean hasReflection = false;
         for (String s : strings) {
+            if (!library && s.length() <= 40 && CONFUSABLE.matcher(s).matches()) confusableIdentifiers++;
             if (!tokenField.isEmpty() && s.equals(tokenField)) hasTokenName = true;
             if (s.equals("getDeclaredField") || s.equals("java/lang/reflect/Field") || s.equals("findGetter")
                     || s.equals("findVarHandle") || s.equals("objectFieldOffset")) hasReflection = true;
@@ -158,6 +172,14 @@ public final class ScanEngine {
         for (FlowAnalyzer.Flow f : flow.findFlows()) {
             add(ScanRules.FLOW_TOKEN_TO_NETWORK, f.where(), f.library(), false);
         }
+        for (FlowAnalyzer.Flow f : flow.findShellCommands()) add(ScanRules.SHELL_COMMAND, f.where(), f.library(), false);
+        for (FlowAnalyzer.Flow f : flow.findPersistenceWrites()) add(ScanRules.PERSIST_WRITE, f.where(), f.library(), false);
+        if (obfuscatedClassNames >= 5 || confusableIdentifiers >= 25) {
+            add(ScanRules.OBFUSCATED_NAMES, obfuscatedClassNames + " classes, " + confusableIdentifiers + " identifiers", false, false);
+        }
+        if (malformedClasses > 0) add(ScanRules.MALFORMED_CLASSES, malformedClasses + " class file(s)", false, false);
+        int decrypt = flow.stringDecryptCalls();
+        if (decrypt >= 30) add(ScanRules.STRING_DECRYPTION, decrypt + " calls to one decryption method", false, false);
         Set<Category> cats = EnumSet.noneOf(Category.class);
         for (Map.Entry<Rule, Hit> e : hits.entrySet()) {
             // categories only count from the mod's own code (bundled libs are not evidence of intent)
@@ -166,6 +188,11 @@ public final class ScanEngine {
         boolean steals = cats.contains(Category.ACCOUNT) || cats.contains(Category.DISCORD)
                 || cats.contains(Category.BROWSER) || cats.contains(Category.WALLET);
         boolean sends = cats.contains(Category.EXFIL);
+        // "launches PowerShell" (string) and the shell-command data flow describe the same thing: count it once
+        if (hits.containsKey(ScanRules.SHELL_COMMAND)) {
+            java.util.Set<String> dup = java.util.Set.of(RuleSet.get().constant("shellduplicates").toLowerCase(Locale.ROOT).split(","));
+            hits.keySet().removeIf(r -> r.category() == Category.PERSIST && dup.contains(r.needle()));
+        }
         // "requests the session token" alone is very common in harmless mods -> not enough for a combo
         boolean onlyWeakAccount = cats.contains(Category.ACCOUNT) && !cats.contains(Category.DISCORD)
                 && !cats.contains(Category.BROWSER) && !cats.contains(Category.WALLET)
@@ -174,6 +201,9 @@ public final class ScanEngine {
         if (steals && sends && !onlyWeakAccount) add(ScanRules.COMBO_STEAL_AND_SEND, "-", false, false);
         if (steals && !onlyWeakAccount && cats.contains(Category.PERSIST)) add(ScanRules.COMBO_STEAL_AND_PERSIST, "-", false, false);
         if (cats.contains(Category.LOADER) && sends) add(ScanRules.COMBO_LOAD_AND_SEND, "-", false, false);
+        if (cats.contains(Category.OBFUSCATION) && ((steals && !onlyWeakAccount) || sends)) {
+            add(ScanRules.COMBO_HIDE_AND_STEAL, "-", false, false);
+        }
 
         Result r = new Result();
         r.categories = cats;
@@ -188,6 +218,56 @@ public final class ScanEngine {
             r.findings.add(rule.description() + " (+" + w + where + ")" + tags);
         }
         return r;
+    }
+
+    /** Looks at non-class files: executables, native libraries, and executables disguised as other files. */
+    void inspectResource(Path p, String name) {
+        String lower = name.toLowerCase(Locale.ROOT);
+        int dot = lower.lastIndexOf('.');
+        String ext = dot >= 0 ? lower.substring(dot) : "";
+        if (EXECUTABLE_EXT.contains(ext) && !(ext.equals(".js") && lower.contains("/assets/"))) {
+            add(ScanRules.EMBEDDED_EXECUTABLE, name, false, false);
+        } else if (NATIVE_EXT.contains(ext)) {
+            add(ScanRules.EMBEDDED_NATIVE, name, false, false);
+        }
+        try (InputStream in = Files.newInputStream(p)) {
+            byte[] h = in.readNBytes(4);
+            boolean mz = h.length >= 2 && h[0] == 'M' && h[1] == 'Z';
+            boolean elf = h.length >= 4 && h[0] == 0x7F && h[1] == 'E' && h[2] == 'L' && h[3] == 'F';
+            boolean macho = h.length >= 4 && (h[0] & 0xFF) == 0xCF && (h[1] & 0xFF) == 0xFA && (h[2] & 0xFF) == 0xED && (h[3] & 0xFF) == 0xFE;
+            boolean declaredBinary = EXECUTABLE_EXT.contains(ext) || NATIVE_EXT.contains(ext);
+            if ((mz || elf || macho) && !declaredBinary) add(ScanRules.DISGUISED_EXECUTABLE, name, false, false);
+        } catch (Exception ignored) {
+        }
+    }
+
+    /** True if the constant pool of the class can be parsed completely. */
+    static boolean isWellFormed(byte[] b) {
+        try {
+            if (b.length < 10 || (b[0] & 0xFF) != 0xCA || (b[1] & 0xFF) != 0xFE || (b[2] & 0xFF) != 0xBA || (b[3] & 0xFF) != 0xBE) return false;
+            int count = u2(b, 8);
+            int i = 10;
+            for (int idx = 1; idx < count; idx++) {
+                int tag = b[i++] & 0xFF;
+                switch (tag) {
+                    case 1 -> i += 2 + u2(b, i);
+                    case 3, 4 -> i += 4;
+                    case 5, 6 -> {
+                        i += 8;
+                        idx++;
+                    }
+                    case 7, 8, 16, 19, 20 -> i += 2;
+                    case 9, 10, 11, 12, 17, 18 -> i += 4;
+                    case 15 -> i += 3;
+                    default -> {
+                        return false;
+                    }
+                }
+            }
+            return i <= b.length;
+        } catch (IndexOutOfBoundsException e) {
+            return false;
+        }
     }
 
     static boolean isLibraryPath(String cls) {

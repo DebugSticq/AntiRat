@@ -108,6 +108,12 @@ public final class StandaloneMain {
         }
         System.out.println("AntiRat " + IssueReport.version() + " | rules v" + RuleSet.get().version + " | " + locs.size() + " mods folder(s)");
         for (LauncherLocator.Location l : locs) System.out.println("  " + l.launcher() + " / " + l.instance() + ": " + l.modsDir());
+        if (modrinth) {
+            de.antirat.SelfCheck.run(true, null);
+            System.out.println(Lang.t("sa.integrity", Lang.t("self.int." + de.antirat.SelfCheck.integrity().name().toLowerCase(java.util.Locale.ROOT))));
+            String newer = de.antirat.SelfCheck.newerVersion();
+            if (newer != null) System.out.println(Lang.t("self.updateShort", newer, de.antirat.SelfCheck.version()));
+        }
         List<StandaloneScanner.JarResult> results = StandaloneScanner.scan(locs, modrinth, null);
         int suspicious = 0;
         System.out.println();

@@ -152,7 +152,7 @@ final class JarScanner {
             if (!f.startsWith("[external] ")) findings.add(f);
         }
         int score = r.rawScore;
-        if (r.sha256 != null && blocked.contains(r.sha256.toLowerCase(Locale.ROOT))) {
+        if (Blocklist.matches(blocked, r.sha1, r.sha256)) {
             score += ScanRules.BLOCKLISTED.weight();
             findings.add(0, "[external] " + ScanRules.BLOCKLISTED.description() + " (+" + ScanRules.BLOCKLISTED.weight() + ")");
         }

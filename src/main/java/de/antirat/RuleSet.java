@@ -43,17 +43,20 @@ public final class RuleSet {
     public final List<Rule> rules;
     public final List<String> webhookHosts;
     public final List<String> blocked;
+    /** SHA-256 hashes of known rat jars. */
+    public final List<String> hashes;
     private final Map<String, String> consts;
 
     private static volatile RuleSet active;
 
     private RuleSet(int version, String source, List<Rule> rules, List<String> webhookHosts, List<String> blocked,
-                    Map<String, String> consts) {
+                    List<String> hashes, Map<String, String> consts) {
         this.version = version;
         this.source = source;
         this.rules = List.copyOf(rules);
         this.webhookHosts = List.copyOf(webhookHosts);
         this.blocked = List.copyOf(blocked);
+        this.hashes = List.copyOf(hashes);
         this.consts = Map.copyOf(consts);
     }
 
@@ -99,6 +102,7 @@ public final class RuleSet {
         List<Rule> rules = new ArrayList<>();
         List<String> hooks = new ArrayList<>();
         List<String> blocked = new ArrayList<>();
+        List<String> hashes = new ArrayList<>();
         Map<String, String> consts = new HashMap<>();
         int lineNo = 0;
         for (String raw : text.split("\r?\n")) {
@@ -114,6 +118,7 @@ public final class RuleSet {
                     case "webhookhost" -> hooks.add(p[1].trim().toLowerCase(Locale.ROOT));
                     case "block" -> blocked.add(p[1].trim().toLowerCase(Locale.ROOT));
                     case "const" -> consts.put(p[1].trim(), p[2]);
+                    case "hash" -> hashes.add(p[1].trim().toLowerCase(Locale.ROOT));
                     default -> AntiRatLog.warn("rules " + source + ":" + lineNo + ": unknown entry '" + p[0] + "'");
                 }
             } catch (RuntimeException e) {
@@ -121,7 +126,7 @@ public final class RuleSet {
             }
         }
         if (rules.isEmpty()) throw new IllegalArgumentException("rule set " + source + " contains no rules");
-        return new RuleSet(version, source, rules, hooks, blocked, consts);
+        return new RuleSet(version, source, rules, hooks, blocked, hashes, consts);
     }
 
     private static RuleSet loadBundled() {
@@ -130,7 +135,7 @@ public final class RuleSet {
             return parse(new String(decode(in.readAllBytes()), StandardCharsets.UTF_8), "bundled");
         } catch (Exception e) {
             AntiRatLog.warn("Could not load bundled rules: " + e);
-            return new RuleSet(0, "empty", List.of(), List.of(), List.of(), Map.of());
+            return new RuleSet(0, "empty", List.of(), List.of(), List.of(), List.of(), Map.of());
         }
     }
 

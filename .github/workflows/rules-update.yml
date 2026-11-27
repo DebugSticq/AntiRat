@@ -1,0 +1,86 @@
+name: rules-update
+
+# When a maintainer labels a mod report "confirmed-rat", the SHA-256 from the report is added to the
+# blocklist in src/main/rules/rules.txt. If the secret RULES_SIGNING_KEY is set, a signed rules.bin is
+# published in rules/ as well, so installed copies of AntiRat pick it up without a new release.
+on:
+  issues:
+    types: [labeled]
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: rules-update
+  cancel-in-progress: false
+
+jobs:
+  add-hash:
+    if: github.event.label.name == 'confirmed-rat'
+    runs-on: ubuntu-latest
+    env:
+      RULES_SIGNING_KEY: ${{ secrets.RULES_SIGNING_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Add reported hashes
+        id: add
+        env:
+          ISSUE_BODY: ${{ github.event.issue.body }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+        run: |
+          NEW=$(printf '%s' "$ISSUE_BODY" | python3 tools/add_reported_hashes.py src/main/rules/rules.txt "$ISSUE_NUMBER")
+          echo "new=$NEW" >> "$GITHUB_OUTPUT"
+
+      - name: Set up JDK 25
+        if: steps.add.outputs.new != '0' && env.RULES_SIGNING_KEY != ''
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 25
+
+      - name: Set up Gradle
+        if: steps.add.outputs.new != '0' && env.RULES_SIGNING_KEY != ''
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Encode and sign rules
+        if: steps.add.outputs.new != '0' && env.RULES_SIGNING_KEY != ''
+        run: |
+          ./gradlew jar --stacktrace
+          JAR=$(ls build/libs/*.jar | grep -v -- '-sources.jar' | head -n1)
+          KEY="$RUNNER_TEMP/rules-key.txt"
+          printf '%s\n' "$RULES_SIGNING_KEY" > "$KEY"
+          mkdir -p rules
+          java -cp "$JAR" de.antirat.standalone.StandaloneMain --encode src/main/rules/rules.txt rules/rules.bin
+          java -cp "$JAR" de.antirat.standalone.StandaloneMain --sign rules/rules.bin "$KEY"
+          rm -f "$KEY"
+
+      - name: Commit
+        if: steps.add.outputs.new != '0'
+        env:
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add src/main/rules/rules.txt
+          if [ -f rules/rules.bin.sig ]; then git add rules/rules.bin rules/rules.bin.sig; fi
+          git commit -m "Blocklist: add jar(s) from #$ISSUE_NUMBER"
+          git push origin HEAD:main
+
+      - name: Comment on the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          NEW: ${{ steps.add.outputs.new }}
+        run: |
+          if [ "$NEW" = "0" ]; then
+            MSG="No new SHA-256 found in this report (already on the blocklist, or the SHA-256 line is missing)."
+          elif [ -n "$RULES_SIGNING_KEY" ]; then
+            MSG="Added $NEW jar hash(es) to the blocklist. Installed copies of AntiRat download the signed update on their next start and treat the file as a rat from then on."
+          else
+            MSG="Added $NEW jar hash(es) to the blocklist. They ship with the next AntiRat release."
+          fi
+          gh issue comment "$ISSUE_NUMBER" --repo "$GITHUB_REPOSITORY" --body "$MSG"

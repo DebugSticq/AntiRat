@@ -61,11 +61,15 @@ public final class AntiRatConfig {
     /**
      * Base URL for signed rule updates (rules.bin + rules.bin.sig), e.g.
      * "https://raw.githubusercontent.com/YOU/AntiRat/main/rules/". Empty = no online updates.
+     * Empty = the project's default rules folder on GitHub, "off" = no online rule updates.
      * Updates are only accepted if signed with the key matching assets/antirat/rules-pubkey.txt.
      */
     public String rulesUpdateUrl = "";
 
-    /** "auto" (Minecraft's language), "en" or "de". */
+    /** Once per launch: compare this jar with the official GitHub release and look for a newer version. */
+    public boolean checkForUpdates = true;
+
+    /** "auto" (Minecraft's language), or one of {@link Lang#SUPPORTED}. */
     public String language = "auto";
 
     /** SHA-256 hashes of jars that are always treated as rats. */
@@ -109,7 +113,7 @@ public final class AntiRatConfig {
         if (extraBlockedHosts == null) extraBlockedHosts = new ArrayList<>();
         if (blockedHashes == null) blockedHashes = new ArrayList<>();
         if (rulesUpdateUrl == null) rulesUpdateUrl = "";
-        if (language == null || !(language.equals("en") || language.equals("de"))) language = "auto";
+        if (language == null || !Lang.SUPPORTED.contains(language)) language = "auto";
         if (suspicionThreshold <= 0) suspicionThreshold = 10;
     }
 
@@ -123,6 +127,13 @@ public final class AntiRatConfig {
         } catch (Exception e) {
             AntiRatLog.warn("Could not save config: " + e);
         }
+    }
+
+    /** Effective rule update URL ("" = disabled). */
+    public String effectiveRulesUrl() {
+        if (rulesUpdateUrl.equalsIgnoreCase("off")) return "";
+        if (!rulesUpdateUrl.isBlank()) return rulesUpdateUrl;
+        return SelfCheck.project().getProperty("rulesUrl", "").trim();
     }
 
     public boolean isOff() {

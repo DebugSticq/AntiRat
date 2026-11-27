@@ -46,6 +46,21 @@ abstract class BaseScreen extends Screen {
         return b;
     }
 
+    /** Current page and page count of paged lists; the mouse wheel flips pages. */
+    protected int page;
+    protected int pages = 1;
+
+    // No @Override on purpose (signature changed between versions): mouseScrolled(x, y, scrollX, scrollY).
+    public boolean mouseScrolled(double mouseX, double mouseY, double scrollX, double scrollY) {
+        if (pages <= 1 || scrollY == 0) return false;
+        int next = Math.max(0, Math.min(pages - 1, page + (scrollY < 0 ? 1 : -1)));
+        if (next != page) {
+            page = next;
+            rebuild();
+        }
+        return true;
+    }
+
     protected void rebuild() {
         clearWidgets();
         init();

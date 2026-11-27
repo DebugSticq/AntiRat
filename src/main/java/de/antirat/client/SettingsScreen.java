@@ -28,7 +28,7 @@ public final class SettingsScreen extends BaseScreen {
         AntiRatConfig cfg = AntiRat.config();
         int l = left();
         int r = l + 160;
-        int row = rowFor(11);
+        int row = rowFor(12);
         int y = 6;
 
         label(l, y, 310, "§6§lAntiRat§r - " + Lang.t("gui.tokenStatus") + ": " + statusColor(AntiRat.tokenProtectionStatus()),
@@ -82,15 +82,13 @@ public final class SettingsScreen extends BaseScreen {
         y += row;
         toggle(l, y, cfg, "opt.menuButton", () -> cfg.menuButton, v -> cfg.menuButton = v);
         button(r, y, 150, languageLabel(cfg), Lang.t("tip.language"), b -> {
-            cfg.language = switch (cfg.language) {
-                case "auto" -> "en";
-                case "en" -> "de";
-                default -> "auto";
-            };
+            cfg.language = Lang.next(cfg.language);
             cfg.save();
             Lang.apply(cfg.language);
             rebuild();
         });
+        y += row;
+        toggle(l, y, cfg, "opt.updates", () -> cfg.checkForUpdates, v -> cfg.checkForUpdates = v);
         y += row + 2;
 
         button(l, y, 150, Lang.t("gui.trusted", cfg.trustedMods.size()), Lang.t("tip.trusted"),
@@ -98,12 +96,15 @@ public final class SettingsScreen extends BaseScreen {
         button(r, y, 150, Lang.t("gui.alerts", AlertCenter.history().size()), Lang.t("tip.alerts"),
                 b -> ClientBridge.setScreen(new AlertsScreen(this)));
         y += row;
-        button(l, y, 150, Lang.t("gui.help"), Lang.t("tip.help"), b -> ClientBridge.setScreen(new HelpScreen(this)));
-        button(r, y, 150, Lang.t("gui.export"), Lang.t("tip.export"), b -> {
+        button(l, y, 102, Lang.t("gui.help"), Lang.t("tip.help"), b -> ClientBridge.setScreen(new HelpScreen(this)));
+        button(l + 104, y, 102, Lang.t("gui.export"), Lang.t("tip.export"), b -> {
             Path file = ReportExporter.export();
             b.setMessage(Component.literal("§a" + Lang.t("gui.exported")));
             if (file != null) b.setTooltip(net.minecraft.client.gui.components.Tooltip.create(Component.literal(file.toString())));
         });
+        String newer = de.antirat.SelfCheck.newerVersion();
+        button(l + 208, y, 102, (newer != null || selfCheckBad() ? "§e" : "") + Lang.t("gui.selfcheck"), Lang.t("tip.selfcheck"),
+                b -> ClientBridge.setScreen(new SelfCheckScreen(this)));
         y += row;
         button(l, y, 76, Lang.t("gui.rescan"), Lang.t("tip.rescan"), btn -> {
             AntiRat.clearScanCache();
@@ -138,11 +139,12 @@ public final class SettingsScreen extends BaseScreen {
     }
 
     private static String languageLabel(AntiRatConfig cfg) {
-        return Lang.t("opt.language") + ": " + switch (cfg.language) {
-            case "en" -> "English";
-            case "de" -> "Deutsch";
-            default -> Lang.t("lang.auto");
-        };
+        return Lang.t("opt.language") + ": " + (cfg.language.equals("auto") ? Lang.t("lang.auto") : Lang.displayName(cfg.language));
+    }
+
+    private static boolean selfCheckBad() {
+        var i = de.antirat.SelfCheck.integrity();
+        return i == de.antirat.SelfCheck.Integrity.MODIFIED || i == de.antirat.SelfCheck.Integrity.UNKNOWN_VERSION;
     }
 
     private static String statusColor(String status) {

@@ -11,7 +11,7 @@ import java.util.Locale;
 public final class ScanRules {
 
     /** Bump when the scanning logic changes -> scan cache is discarded (rule changes bump RuleSet.version). */
-    static final int VERSION = 5;
+    static final int VERSION = 6;
 
     public enum Category {
         /** ways to send data out (webhooks, bot APIs, tunnels, upload services) */
@@ -54,6 +54,25 @@ public final class ScanRules {
     static final Rule COMBO_LOAD_AND_SEND = new Rule("<combo-load-send>", 4, Category.LOADER, "COMBINATION: loads extra code AND talks to exfiltration services");
     static final Rule FLOW_TOKEN_TO_NETWORK = new Rule("<flow-token-network>", 12, Category.EXFIL,
             "DATA FLOW: reads the session token and sends network requests on the same code path");
+    static final Rule EMBEDDED_EXECUTABLE = new Rule("<embedded-exe>", 8, Category.PERSIST,
+            "contains a Windows/script executable (.exe/.bat/.ps1/.vbs/...)");
+    static final Rule EMBEDDED_NATIVE = new Rule("<embedded-native>", 2, Category.LOADER,
+            "contains native libraries (.dll/.so/.dylib)");
+    static final Rule DISGUISED_EXECUTABLE = new Rule("<disguised-exe>", 10, Category.PERSIST,
+            "contains an executable disguised as another file type");
+    static final Rule OBFUSCATED_NAMES = new Rule("<obfuscated-names>", 4, Category.OBFUSCATION,
+            "heavily obfuscated class/method names");
+    static final Rule MALFORMED_CLASSES = new Rule("<malformed-classes>", 3, Category.OBFUSCATION,
+            "contains malformed class files (anti-analysis trick)");
+    static final Rule STRING_DECRYPTION = new Rule("<string-decryption>", 4, Category.OBFUSCATION,
+            "encrypts its strings (many calls to string-decryption helpers)");
+    // weight 3: self-updaters and "open in editor" features also start shells - only combinations are alarming
+    static final Rule SHELL_COMMAND = new Rule("<shell-command>", 3, Category.PERSIST,
+            "DATA FLOW: starts a command line shell or system tool");
+    static final Rule PERSIST_WRITE = new Rule("<persist-write>", 8, Category.PERSIST,
+            "DATA FLOW: writes files to an autostart location");
+    static final Rule COMBO_HIDE_AND_STEAL = new Rule("<combo-hide-steal>", 5, Category.OBFUSCATION,
+            "COMBINATION: hides its code AND touches sensitive data or exfiltration");
     static final Rule NOT_ON_MODRINTH = new Rule("<not-on-modrinth>", 3, Category.RECON, "this exact file is not published on Modrinth");
     static final Rule BLOCKLISTED = new Rule("<blocklisted>", 100, Category.EXFIL, "KNOWN RAT: file hash is on the blocklist");
 

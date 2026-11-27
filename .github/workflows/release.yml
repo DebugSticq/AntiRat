@@ -8,6 +8,8 @@ on:
 
 permissions:
   contents: write
+  id-token: write      # build provenance attestation
+  attestations: write
 
 jobs:
   release:
@@ -31,6 +33,11 @@ jobs:
       - name: Build and test
         run: ./gradlew build --stacktrace
 
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: build/libs/antirat-*.jar
+
       - name: Create release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -44,7 +51,10 @@ jobs:
           - In-game: put the jar into your \`mods\` folder (Fabric Loader 0.19+, Fabric API not required, Mod Menu optional).
           - Standalone: double-click the jar or run \`java -jar $(basename "$JAR")\` to scan all launchers/instances.
 
-          SHA-256: \`$(cut -d' ' -f1 "$JAR.sha256")\`"
+          SHA-256: \`$(cut -d' ' -f1 "$JAR.sha256")\`
+
+          Verify that this file was built by this repository's release workflow:
+          \`gh attestation verify $(basename "$JAR") --repo ${GITHUB_REPOSITORY}\`"
 
       - name: Publish to Modrinth
         if: ${{ env.MODRINTH_TOKEN != '' }}

@@ -16,7 +16,6 @@ public final class WebhooksScreen extends BaseScreen {
     record Entry(String modId, String modName, String url, boolean allowed, String blockedReason) {}
 
     private final List<Entry> entries = new ArrayList<>();
-    private int page;
 
     public WebhooksScreen(Screen parent) {
         super("AntiRat - Webhooks", parent);
@@ -43,7 +42,7 @@ public final class WebhooksScreen extends BaseScreen {
         y += ROW + 4;
 
         int perPage = Math.max(3, (height - y - ROW * 2 - 8) / ROW);
-        int pages = Math.max(1, (entries.size() + perPage - 1) / perPage);
+        pages = Math.max(1, (entries.size() + perPage - 1) / perPage);
         page = Math.min(page, pages - 1);
 
         if (entries.isEmpty()) {

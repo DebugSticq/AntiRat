@@ -104,7 +104,8 @@ public final class AntiRat {
         Path ruleCache = loader.getConfigDir().resolve("antirat").resolve("rules-update");
         RuleSet.useCachedUpdate(ruleCache);
         AntiRatLog.info("Rules: v" + RuleSet.get().version + " (" + RuleSet.get().source + "), " + RuleSet.get().rules.size() + " indicators");
-        RuleSet.refreshInBackground(config.rulesUpdateUrl, ruleCache, NetworkGuard.unguarded());
+        RuleSet.refreshInBackground(config.effectiveRulesUrl(), ruleCache, NetworkGuard.unguarded());
+        SelfCheck.start(config.checkForUpdates, NetworkGuard.unguarded(), AntiRat::reportSelfCheck);
         if (config.scanMods) {
             try {
                 List<JarScanner.Report> reports = JarScanner.scanAll(config);
@@ -198,6 +199,19 @@ public final class AntiRat {
             case "not_found" -> Lang.t("modrinth.notFound");
             default -> Lang.t("modrinth.unknown");
         };
+    }
+
+    private static void reportSelfCheck() {
+        SelfCheck.Integrity i = SelfCheck.integrity();
+        if (i == SelfCheck.Integrity.MODIFIED || i == SelfCheck.Integrity.UNKNOWN_VERSION) {
+            AlertCenter.alert(Lang.t("self.fakeTitle"), Lang.t("self.fakeShort"),
+                    Lang.t("self.fakeDetails", SelfCheck.version(), SelfCheck.ownSha256(), SelfCheck.repo()));
+        }
+        String newer = SelfCheck.newerVersion();
+        if (newer != null) {
+            AlertCenter.alert(Lang.t("self.updateTitle"), Lang.t("self.updateShort", newer, SelfCheck.version()),
+                    Lang.t("self.updateShort", newer, SelfCheck.version()), false);
+        }
     }
 
     private static void fatal(String message) {
