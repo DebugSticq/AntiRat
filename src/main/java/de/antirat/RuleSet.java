@@ -216,7 +216,11 @@ public final class RuleSet {
                 Files.writeString(cacheDir.resolve("rules.bin.sig"), sig);
                 AntiRatLog.info("Downloaded rules v" + r.version + " - active from the next launch.");
             } catch (Exception e) {
-                AntiRatLog.warn("Rule update check failed: " + e);
+                if (String.valueOf(e.getMessage()).startsWith("HTTP 404")) {
+                    AntiRatLog.info("No signed online rules published yet - using the bundled rules.");
+                } else {
+                    AntiRatLog.warn("Rule update check failed: " + e);
+                }
             }
         }, "AntiRat-RuleUpdate");
         t.setDaemon(true);

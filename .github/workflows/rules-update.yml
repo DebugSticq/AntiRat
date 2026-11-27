@@ -3,9 +3,11 @@ name: rules-update
 # When a maintainer labels a mod report "confirmed-rat", the SHA-256 from the report is added to the
 # blocklist in src/main/rules/rules.txt. If the secret RULES_SIGNING_KEY is set, a signed rules.bin is
 # published in rules/ as well, so installed copies of AntiRat pick it up without a new release.
+# "Run workflow" (Actions tab) signs and publishes the current rules.txt without adding anything.
 on:
   issues:
     types: [labeled]
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -17,7 +19,7 @@ concurrency:
 
 jobs:
   add-hash:
-    if: github.event.label.name == 'confirmed-rat'
+    if: github.event_name == 'workflow_dispatch' || github.event.label.name == 'confirmed-rat'
     runs-on: ubuntu-latest
     env:
       RULES_SIGNING_KEY: ${{ secrets.RULES_SIGNING_KEY }}
@@ -28,6 +30,7 @@ jobs:
 
       - name: Add reported hashes
         id: add
+        if: github.event_name == 'issues'
         env:
           ISSUE_BODY: ${{ github.event.issue.body }}
           ISSUE_NUMBER: ${{ github.event.issue.number }}
@@ -35,19 +38,26 @@ jobs:
           NEW=$(printf '%s' "$ISSUE_BODY" | python3 tools/add_reported_hashes.py src/main/rules/rules.txt "$ISSUE_NUMBER")
           echo "new=$NEW" >> "$GITHUB_OUTPUT"
 
+      - name: Manual run - publish current rules
+        id: manual
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          if [ -z "$RULES_SIGNING_KEY" ]; then echo "::error::Secret RULES_SIGNING_KEY is not set"; exit 1; fi
+          echo "new=manual" >> "$GITHUB_OUTPUT"
+
       - name: Set up JDK 25
-        if: steps.add.outputs.new != '0' && env.RULES_SIGNING_KEY != ''
+        if: (steps.manual.outputs.new == 'manual' || (steps.add.outputs.new != '' && steps.add.outputs.new != '0')) && env.RULES_SIGNING_KEY != ''
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: 25
 
       - name: Set up Gradle
-        if: steps.add.outputs.new != '0' && env.RULES_SIGNING_KEY != ''
+        if: (steps.manual.outputs.new == 'manual' || (steps.add.outputs.new != '' && steps.add.outputs.new != '0')) && env.RULES_SIGNING_KEY != ''
         uses: gradle/actions/setup-gradle@v4
 
       - name: Encode and sign rules
-        if: steps.add.outputs.new != '0' && env.RULES_SIGNING_KEY != ''
+        if: (steps.manual.outputs.new == 'manual' || (steps.add.outputs.new != '' && steps.add.outputs.new != '0')) && env.RULES_SIGNING_KEY != ''
         run: |
           ./gradlew jar --stacktrace
           JAR=$(ls build/libs/*.jar | grep -v -- '-sources.jar' | head -n1)
@@ -57,9 +67,17 @@ jobs:
           java -cp "$JAR" de.antirat.standalone.StandaloneMain --encode src/main/rules/rules.txt rules/rules.bin
           java -cp "$JAR" de.antirat.standalone.StandaloneMain --sign rules/rules.bin "$KEY"
           rm -f "$KEY"
+          # The signature must match the public key built into the mod, otherwise every client rejects the update.
+          PUB=$(grep -v '^#' src/main/resources/assets/antirat/rules-pubkey.txt | tr -d '[:space:]')
+          { echo "-----BEGIN PUBLIC KEY-----"; echo "$PUB"; echo "-----END PUBLIC KEY-----"; } > "$RUNNER_TEMP/pub.pem"
+          base64 -d rules/rules.bin.sig > "$RUNNER_TEMP/sig.bin"
+          if ! openssl pkeyutl -verify -pubin -inkey "$RUNNER_TEMP/pub.pem" -rawin -in rules/rules.bin -sigfile "$RUNNER_TEMP/sig.bin"; then
+            echo "::error::The secret RULES_SIGNING_KEY does not belong to src/main/resources/assets/antirat/rules-pubkey.txt"
+            exit 1
+          fi
 
       - name: Commit
-        if: steps.add.outputs.new != '0'
+        if: steps.manual.outputs.new == 'manual' || (steps.add.outputs.new != '' && steps.add.outputs.new != '0')
         env:
           ISSUE_NUMBER: ${{ github.event.issue.number }}
         run: |
@@ -67,10 +85,13 @@ jobs:
           git config user.email "168932024+DebugSticq@users.noreply.github.com"
           git add src/main/rules/rules.txt
           if [ -f rules/rules.bin.sig ]; then git add rules/rules.bin rules/rules.bin.sig; fi
-          git commit -m "Blocklist: add jar(s) from #$ISSUE_NUMBER"
+          if git diff --cached --quiet; then echo "Nothing changed."; exit 0; fi
+          if [ -n "$ISSUE_NUMBER" ]; then MSG="Blocklist: add jar(s) from #$ISSUE_NUMBER"; else MSG="Publish signed rules"; fi
+          git commit -m "$MSG"
           git push origin HEAD:main
 
       - name: Comment on the issue
+        if: github.event_name == 'issues'
         env:
           GH_TOKEN: ${{ github.token }}
           ISSUE_NUMBER: ${{ github.event.issue.number }}
