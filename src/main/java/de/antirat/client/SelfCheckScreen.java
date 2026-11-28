@@ -58,6 +58,16 @@ public final class SelfCheckScreen extends BaseScreen {
             rebuild();
         });
         next.active = page < pages - 1;
-        button(l, bottom - ROW, 310, Lang.t("gui.done"), null, b -> close());
+        java.nio.file.Path agent = de.antirat.Hardening.agentJar();
+        if (!de.antirat.Hardening.active() && agent != null) {
+            // hardened mode could not attach itself: offer the JVM argument for the launcher
+            String arg = "-javaagent:\"" + agent + "\"";
+            button(l, bottom - ROW, 205, Lang.t("gui.done"), null, b -> close());
+            button(l + 210, bottom - ROW, 100, "§e" + Lang.t("self.copyAgent"), Lang.t("self.copyAgent.tip", arg), b -> {
+                if (ClientBridge.setClipboard(arg)) b.setMessage(net.minecraft.network.chat.Component.literal("§a" + Lang.t("report.copied")));
+            });
+        } else {
+            button(l, bottom - ROW, 310, Lang.t("gui.done"), null, b -> close());
+        }
     }
 }

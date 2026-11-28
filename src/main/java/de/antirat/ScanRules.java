@@ -46,7 +46,7 @@ public final class ScanRules {
     }
 
     // Synthetic rules produced by the engine
-    static final Rule HIDDEN_STRINGS = new Rule("<hidden-strings>", 4, Category.OBFUSCATION, "hides suspicious strings (Base64/reversed)");
+    static final Rule HIDDEN_STRINGS = new Rule("<hidden-strings>", 4, Category.OBFUSCATION, "hides suspicious strings (encrypted, Base64 or reversed)");
     static final Rule TOKEN_REFLECTION = new Rule("<token-reflection>", 8, Category.ACCOUNT, "reads the accessToken field via reflection");
     static final Rule EMBEDDED_JAR = new Rule("<embedded-jar>", 3, Category.LOADER, "jar file hidden as a resource");
     static final Rule COMBO_STEAL_AND_SEND = new Rule("<combo-steal-send>", 10, Category.EXFIL, "COMBINATION: collects sensitive data AND can send it out");

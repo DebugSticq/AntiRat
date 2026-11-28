@@ -354,12 +354,16 @@ def about_embed(bot_user: discord.abc.User | None, repo: str, scanner_version: s
                        description="Protection against rat mods that steal Minecraft and Discord accounts.\n"
                                    "Fabric mod for Minecraft 26.3 + standalone scanner for every launcher.")
     em.add_field(name=f"{e('scan')} Scanner",
-                 value="Bytecode rules, data-flow analysis, obfuscation & hidden programs, Modrinth check, blocklist",
+                 value="Bytecode rules, string decryption, precise data flow, obfuscation & hidden programs, "
+                       "Modrinth check, blocklist",
                  inline=False)
     em.add_field(name=f"{e('token')} Token protection",
                  value="Mods get a decoy session token - the real one only goes to Mojang's login", inline=False)
     em.add_field(name=f"{e('network')} Network guard",
                  value="Blocks webhooks, Telegram bots, paste & upload sites; detects token leaks", inline=False)
+    em.add_field(name=f"{e('lock')} Hardened mode",
+                 value="Java agent: raw sockets, Netty, Discord/browser files, PowerShell, the command line and "
+                       "dangerous native calls are guarded too", inline=False)
     em.add_field(name=f"{e('server')} This bot", value=f"Scanner **{scanner_version or '?'}** · rules **v{rules}** · sandbox "
                                          f"**{'on' if sandbox else 'off'}**", inline=False)
     return _footer(em, bot_user, f"github.com/{repo}")

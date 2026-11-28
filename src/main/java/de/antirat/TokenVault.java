@@ -16,6 +16,7 @@ final class TokenVault {
 
     private static byte[] key;
     private static byte[] data;
+    private static volatile int version;
 
     private TokenVault() {}
 
@@ -42,6 +43,12 @@ final class TokenVault {
         for (int i = 0; i < plain.length; i++) plain[i] ^= k[i];
         key = k;
         data = plain;
+        version++;
+    }
+
+    /** Changes whenever a (new) real token is stored - lets callers cache derived data cheaply. */
+    static int version() {
+        return version;
     }
 
     static synchronized boolean has() {

@@ -252,7 +252,9 @@ FAQ = [
                        "Discord token, browser passwords or crypto wallets and sends them to the attacker."),
     ("How does AntiRat protect me?", "It scans every mod at startup, hides your real session token from mods "
                                      "(they get a decoy), blocks webhooks/Telegram bots/paste sites and alerts you "
-                                     "in-game. The real token is only used for Mojang's own login."),
+                                     "in-game. The real token is only used for Mojang's own login. The hardened mode "
+                                     "also stops raw sockets, reading Discord/browser files, PowerShell and "
+                                     "command-line tricks."),
     ("Where do I download AntiRat?", "Only from the official GitHub releases. Every release has a SHA-256 file and a "
                                      "build attestation - re-uploads elsewhere can be fake copies."),
     ("Is a clean scan a guarantee?", "No. A scan is an automatic assessment. Brand-new rats can be missed - only "

@@ -119,6 +119,11 @@ public final class AntiRat {
         RuleSet.useCachedUpdate(ruleCache);
         AntiRatLog.info("Rules: v" + RuleSet.get().version + " (" + RuleSet.get().source + "), " + RuleSet.get().rules.size() + " indicators");
         RuleSet.refreshInBackground(config.effectiveRulesUrl(), ruleCache, NetworkGuard.unguarded());
+        try {
+            Hardening.start(config, loader.getConfigDir());
+        } catch (Throwable t) {
+            AntiRatLog.warn("Hardened mode failed: " + t);
+        }
         SelfCheck.start(config.checkForUpdates, NetworkGuard.unguarded(), AntiRat::reportSelfCheck);
         if (config.scanMods) {
             try {
@@ -263,6 +268,7 @@ public final class AntiRat {
     static String summary() {
         return "AntiRat active | mods scanned: " + lastReports.size() + " | suspicious: " + suspiciousMods
                 + " | token protection: " + TokenProtection.status()
-                + " | network guard: " + (config != null && config.networkGuard ? "active" : "off");
+                + " | network guard: " + (config != null && config.networkGuard ? "active" : "off")
+                + " | hardened mode: " + Hardening.status();
     }
 }

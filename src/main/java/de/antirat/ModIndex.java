@@ -107,8 +107,12 @@ public final class ModIndex {
         if (BUILTIN.contains(modId)) return true;
         AntiRatConfig cfg = AntiRat.config();
         if (cfg != null && cfg.trustedMods.contains(modId)) return true;
+        return isFabricApi(modId);
+    }
+
+    /** Fabric API itself, or one of its modules - only if it really lives inside Fabric API (rats like "fabric-xyz"). */
+    public static boolean isFabricApi(String modId) {
         if (modId.equals("fabric-api")) return true;
-        // Fabric API modules only if they really live inside Fabric API (rats like to disguise themselves as "fabric-xyz").
         if (modId.startsWith("fabric-")) {
             ModContainer m = MODS.get(modId);
             if (m != null) {

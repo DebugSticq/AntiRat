@@ -51,6 +51,44 @@ public final class CallerInspector {
         }
     }
 
+    /**
+     * Strict variant for the hardened mode: also returns mods the user marked as trusted (a rat the user
+     * trusted by mistake must still not read Discord's token store). Only Minecraft, the loader, genuine
+     * Fabric API modules and AntiRat itself are excluded.
+     */
+    public static Culprit findAnyMod() {
+        if (!ModIndex.isReady()) return null;
+        try {
+            return WALKER.walk(frames -> frames
+                    .map(CallerInspector::classifyStrict)
+                    .filter(c -> c != null)
+                    .findFirst()
+                    .orElse(null));
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private static boolean platformMod(String modId) {
+        return ModIndex.isBuiltin(modId) || ModIndex.isFabricApi(modId);
+    }
+
+    private static Culprit classifyStrict(StackWalker.StackFrame frame) {
+        Class<?> cls = frame.getDeclaringClass();
+        String method = frame.getMethodName();
+        String where = cls.getName() + "." + method;
+        if (method.indexOf('$') > 0) {
+            Matcher m = MIXIN_HANDLER.matcher(method);
+            if (m.find()) {
+                String modId = m.group(1);
+                if (ModIndex.isKnownMod(modId) && !platformMod(modId)) return new Culprit(modId, "Mixin " + where, true);
+            }
+        }
+        String owner = ModIndex.ownerOf(cls);
+        if (!owner.isEmpty()) return platformMod(owner) ? null : new Culprit(owner, where, false);
+        return isPlatformClass(cls) ? null : new Culprit("<unknown code>", where + " (loader: " + loaderName(cls) + ")", false);
+    }
+
     private static Culprit classify(StackWalker.StackFrame frame) {
         Class<?> cls = frame.getDeclaringClass();
         String method = frame.getMethodName();

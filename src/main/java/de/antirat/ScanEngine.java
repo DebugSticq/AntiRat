@@ -49,6 +49,16 @@ public final class ScanEngine {
     private final Map<Rule, Hit> hits = new LinkedHashMap<>();
     private final Set<String> webhooks = new java.util.LinkedHashSet<>();
     private final FlowAnalyzer flow = new FlowAnalyzer();
+    /** String decryption: classes of the mod for the emulator (only run when the jar looks obfuscated or suspicious). */
+    private final de.antirat.emu.Emulator emulator = new de.antirat.emu.Emulator();
+    /** Precise token data flow (stack simulation) over the mod's own classes. */
+    private final TaintFlow taint = new TaintFlow();
+    private int randomStrings;
+    /** String-returning methods with XOR in them, or use of javax.crypto (typical string decryptors). */
+    private int decryptorShaped;
+    /** Budget of the string emulator per jar (instructions, milliseconds). */
+    static long emulatorSteps = 6_000_000;
+    static long emulatorMillis = 2000;
     private int obfuscatedClassNames;
     private int confusableIdentifiers;
     private int malformedClasses;
@@ -108,6 +118,18 @@ public final class ScanEngine {
         String simple = cls.substring(cls.lastIndexOf('/') + 1);
         if (!library && (CONFUSABLE.matcher(simple).matches() || !cls.chars().allMatch(ch -> ch < 0x80))) obfuscatedClassNames++;
         List<String> strings = constantPoolStrings(bytes);
+        if (!library) {
+            de.antirat.emu.ClassModel model = de.antirat.emu.ClassModel.parse(bytes);
+            if (model != null) {
+                emulator.addClass(model, bytes.length, new java.util.HashSet<>(strings));
+                taint.add(model, false);
+                for (de.antirat.emu.ClassModel.Method m : model.methods.values()) {
+                    if (m.code != null && m.desc.endsWith(")Ljava/lang/String;") && containsXor(m.code)) decryptorShaped++;
+                }
+            }
+            if (strings.contains("javax/crypto/Cipher")) decryptorShaped++;
+            for (String s : strings) if (looksRandom(s)) randomStrings++;
+        }
 
         boolean hasTokenName = false;
         String tokenField = RuleSet.get().constant("tokenkey");
@@ -168,9 +190,60 @@ public final class ScanEngine {
         add(rule, where, false, false);
     }
 
+    /** Does the bytecode contain ixor/lxor (instruction-aligned)? */
+    static boolean containsXor(byte[] code) {
+        for (int pc = 0; pc < code.length; ) {
+            int op = code[pc] & 0xFF;
+            if (op == 0x82 || op == 0x83) return true;
+            pc += TaintFlow.length(code, pc);
+        }
+        return false;
+    }
+
+    /** Long constant without spaces that looks like ciphertext (high character variety or mostly non-printable). */
+    static boolean looksRandom(String s) {
+        if (s.length() < 16 || s.length() > 4096 || s.indexOf(' ') >= 0) return false;
+        int odd = 0;
+        java.util.BitSet seen = new java.util.BitSet(128);
+        for (int i = 0; i < s.length(); i++) {
+            char ch = s.charAt(i);
+            if (ch < 0x20 || ch >= 0x7F) odd++;
+            else seen.set(ch);
+        }
+        if (odd * 3 >= s.length()) return true;
+        // Base64-like blobs and random identifiers: many distinct characters, little structure
+        return seen.cardinality() >= Math.min(40, s.length() * 0.7) && s.indexOf('.') < 0 && s.indexOf('/') < 0;
+    }
+
+    /** Runs the string emulator if the jar shows signs of string encryption or already has findings. */
+    private void decryptStrings() {
+        boolean suspiciousCode = hits.entrySet().stream().anyMatch(e -> !e.getValue().libraryOnly && e.getKey().weight() >= 3);
+        boolean obfuscated = decryptorShaped > 0 || flow.stringDecryptCalls() >= 3 || obfuscatedClassNames >= 3 || confusableIdentifiers >= 10
+                || randomStrings >= 2 || malformedClasses > 0;
+        if (!(obfuscated || suspiciousCode) || emulator.classCount() == 0) return;
+        Map<String, Set<String>> found = emulator.run(emulatorSteps, emulatorMillis);
+        for (Map.Entry<String, Set<String>> e : found.entrySet()) {
+            for (String s : e.getValue()) {
+                boolean hidden = emulator.isDecoded(s);
+                matchAll(s.toLowerCase(Locale.ROOT), e.getKey(), false, hidden);
+                WebhookKiller.extract(s, webhooks);
+            }
+        }
+    }
+
     public Result finish() {
+        try {
+            decryptStrings();
+        } catch (Throwable t) {
+            // emulator problems must never break the scan
+        }
         for (FlowAnalyzer.Flow f : flow.findFlows()) {
             add(ScanRules.FLOW_TOKEN_TO_NETWORK, f.where(), f.library(), false);
+        }
+        try {
+            // value-level: also through decoy joinServer calls, Netty, WebSockets, Ktor sockets
+            for (FlowAnalyzer.Flow f : taint.findFlows()) add(ScanRules.FLOW_TOKEN_TO_NETWORK, f.where(), f.library(), false);
+        } catch (Throwable ignored) {
         }
         for (FlowAnalyzer.Flow f : flow.findShellCommands()) add(ScanRules.SHELL_COMMAND, f.where(), f.library(), false);
         for (FlowAnalyzer.Flow f : flow.findPersistenceWrites()) add(ScanRules.PERSIST_WRITE, f.where(), f.library(), false);

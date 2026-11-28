@@ -41,11 +41,22 @@ At startup – as early as Fabric allows, before other mods are initialized – 
   merely calling `getAccessToken` (common in harmless mods) does not.
 - **Bundled libraries count half** (e.g. ClassGraph's `URLClassLoader`) and never trigger combinations.
 - **De-obfuscation:** Base64-encoded and reversed strings are decoded and scanned too (`[hidden]`).
+- **String decryption (emulator):** jars that look obfuscated or suspicious are run through a small, sandboxed
+  bytecode interpreter. It executes static initializers and the mod's methods *on paper* – parameters, files and
+  network are "unknown", only pure JDK helpers (strings, arrays, Base64, AES/`javax.crypto`) are called, branches
+  on unknown values are explored on both sides, and there are hard limits on steps, time and memory. Every string
+  the mod would build at runtime (XOR/AES-encrypted webhooks, stack-trace-keyed decryptors, string pools) is
+  scanned with the normal rules; decrypted webhooks can be deactivated like plain ones.
 - **Data-flow analysis:** a small bytecode analyser follows calls, fields, lambdas and anonymous/coroutine
   classes and reports when code that reads the session token leads to code that sends network requests
   (URLConnection, java.net.http, sockets, OkHttp, Ktor). Logging in via Mojang's `joinServer` is recognised as
   legitimate (typical for SkyBlock API mods).
 - **Reflection on the token field** (`getDeclaredField("accessToken")`) is detected.
+- **Precise taint analysis:** a stack simulation follows the token *value* through the operand stack, locals,
+  fields, return values, lambdas and calls between methods (method summaries, computed to a fixpoint). Passing the
+  token only to Mojang's `joinServer` is fine – but a decoy `joinServer` call no longer hides a second path to a
+  webhook. Sinks include `java.net`/`java.net.http` (also WebSockets), sockets/NIO channels, OkHttp, Ktor, Apache
+  HttpClient and Netty, plus streams/writers wrapped around network streams.
 - **Data flow, extended:** also follows the token through helper methods, fields and collections, and reports
   code that starts command line shells/system tools or writes autostart entries (Run keys, startup folder,
   scheduled tasks, LaunchAgents, systemd/cron).
@@ -120,6 +131,28 @@ deactivated webhooks and which indicators fire most. **It never leaves your PC**
 report, which you can share yourself. AntiRat collects no telemetry.
 
 If a mod is suspicious, a window asks: **Quit** / **Quarantine & quit** / start this time only / trust.
+
+### Hardened mode (Java agent)
+On by default. At startup AntiRat attaches its Java agent (a short-lived helper process; nothing to configure) and
+hooks the JDK itself – so tricks that bypass Minecraft and Java's `ProxySelector` don't work anymore:
+
+| Hook | Mods can't … |
+|---|---|
+| `Net.connect`, async/UDP channels | … open connections to exfiltration services (paste/upload/tunnel/Telegram hosts) – also with raw NIO, Netty or Ktor CIO; unverified mods can't connect to Discord directly |
+| socket writes + plaintext side of TLS (`SSLEngine`, `SSLSocket`) | … send the session token (real or decoy, also Base64) or post to a webhook – request **bodies** are checked, not only URLs |
+| `FileInputStream`, `RandomAccessFile`, NIO providers, copy/move/links | … read Discord's token store, browser passwords/cookies, crypto wallets, launcher accounts, Telegram sessions, SSH keys or `/proc/<pid>/cmdline` – also not through a symlink |
+| `FileOutputStream`, NIO writes | … write to autostart locations or drop `.exe/.bat/.ps1/.vbs` files |
+| `ProcessBuilder.start` (`Runtime.exec`) | … start shells and system tools (cmd, PowerShell, WMIC, reg, schtasks, curl, …) or programs in temp/download folders; opening links still works |
+| `ProcessHandle.Info` | … read the game's command line (it contains the real token) – they get an empty result |
+| JNA `Function`/`Native.register`, Panama/JNI symbol lookup | … call `GetCommandLine`, `CryptUnprotectData`, `ReadProcessMemory`, `CredRead`, keyloggers, WinINet/WinHTTP, Keychain … |
+| `ClassLoader.loadLibrary` | … load native libraries unnoticed (reported; blocked for suspicious mods or with `hardenedBlockNativeLibraries`) |
+
+Attribution uses the call stack (mixin handlers included); Minecraft, the loader and Fabric API are never blocked,
+and protected files are blocked even for mods you trusted by mistake. Reviewed (★) mods are exempt where it makes
+sense (account switchers, programs). If Java has no Attach API, the self check shows **JVM argument** – copy it into
+your launcher's JVM arguments (`-javaagent:"…/config/antirat/agent/antirat-agent.jar"`).
+The JDK hooks are patched with a tiny class-file rewriter (no ASM needed) and only add one static call at the start
+of each hooked method.
 
 ### Token protection
 The real session token is removed from the launch arguments and `sun.java.command`. Minecraft still gets the
@@ -211,6 +244,9 @@ Output: `build/libs/antirat-1.3.0.jar` → `mods` folder. **Fabric API is not re
   "menuButton": true,
   "language": "auto",                    // auto | en | de | fr | es
   "checkForUpdates": true,               // integrity check + update hint (GitHub)
+  "hardenedMode": true,                  // Java agent: sockets, files, programs, command line, native code
+  "hardenedSelfAttach": true,            // attach automatically (else only via -javaagent)
+  "hardenedBlockNativeLibraries": false, // block native libraries of every unreviewed mod
   "rulesUpdateUrl": "",                  // "" = this repository's rules/ folder, "off" = no rule updates
   "blockedHashes": [],                   // SHA-256 of known rats
   "trustedMods": [],
@@ -224,20 +260,27 @@ legitimately there.
 
 ## Limitations – honestly
 
-Since Java removed the SecurityManager, **no** mod can fully sandbox another mod in the same process.
-AntiRat breaks the common rat techniques, but a rat written specifically against AntiRat can get around it:
+Since Java removed the SecurityManager, no mod can sandbox another mod perfectly in the same process. The hardened
+mode closes the usual escape routes (raw sockets, Netty/Ktor, reading Discord/browser files, the OS command line,
+JNA/Panama, shells), the emulator decrypts typical string encryption and the taint analysis follows the token value
+itself. What remains – honestly:
 
-- strongly encrypted strings (XOR/AES) – only Base64 and reversed strings are decoded,
-- HTTP clients that bypass Java's `ProxySelector` (raw NIO `SocketChannel`, Netty, Ktor's CIO engine);
-  the honeytoken check only sees request URLs, not request bodies,
-- reading the process command line through the OS (`/proc` on Linux, WMI on Windows – both are scanner rules),
-- stealing files from disk (Discord, browsers) without touching Minecraft at all.
+- **Native code** (JNI libraries, JNA through functions not on the list) runs outside Java and can do anything.
+  AntiRat reports native libraries of mods and blocks the well-known dangerous functions, but can't inspect the
+  native code itself.
+- **A rat written specifically against AntiRat** can try to unhook it via reflection/`Unsafe`, or start before
+  AntiRat (e.g. as its own Java agent). The hooks only make this much harder.
+- **Hardened mode needs the Attach API** (or the `-javaagent` argument). Some Java builds and launchers disable it;
+  the self check shows the state.
+- **Encryption with keys from outside** (downloaded at runtime, derived from the PC) can't be decrypted
+  statically – the network/file hooks and the sandbox of the Discord bot still see the behaviour.
+- **HTTP/2 request headers** are compressed, so a webhook *URL* in HTTP/2 is not visible in the data check
+  (the URL-level network guard and the token check in the body still apply).
+- **Protected paths are matched by name** – exotic tricks (8.3 short names, junctions created outside Java) can
+  avoid the file check; starting the tools needed for that is blocked though.
+- The static analyses are heuristics: brand-new rats can still score low, legitimate mods can score high.
 
-- the data-flow analysis has no full stack simulation, and calling `joinServer` counts as legitimate – a rat could
-  call it as a decoy (the other checks still apply).
-
-Not implemented: a Java agent (for Netty/NIO and file access), CurseForge verification (needs an API key),
-NeoForge/Forge versions.
+Not implemented: CurseForge verification (needs an API key), NeoForge/Forge versions.
 
 So the most important rule remains: **only download mods from Modrinth/CurseForge or directly from the developer.**
 
@@ -250,6 +293,9 @@ de.antirat
 ├─ AntiRat               startup logic, scan evaluation, warning dialog
 ├─ ScanEngine/ScanRules  bytecode analysis: weighted rules, combinations, library discount, de-obfuscation
 ├─ FlowAnalyzer          data flow: token source -> network sink across calls, fields, lambdas
+├─ TaintFlow             precise taint analysis (stack simulation, method summaries)
+├─ Hardening             hardened-mode policy: what mods may do in the hooked JDK methods
+├─ Reviewed              "Reviewed by AntiRat" allowlist (trust| entries of the signed rules)
 ├─ RuleSet               encoded rules (rules.bin), signed online updates
 ├─ MiniJson, Hashes,     dependency-free helpers (also used by the standalone scanner)
 │  Blocklist, IssueReport, Stats
@@ -268,8 +314,12 @@ de.antirat
 ├─ Lang                  EN/DE/FR/ES texts (assets/antirat/lang)
 ├─ mixin/                User token hook, authlib joinServer swap, title/pause screen button
 └─ client/               settings, self check, trusted mods, alerts, webhooks, help screens + Mod Menu
+de.antirat.emu          string-decryption emulator (sandboxed bytecode interpreter, pure JDK allowlist)
+de.antirat.agent        Java agent: class-file patcher, hook list, self-attach helper (self-contained)
 de.antirat.standalone   scanner window + console mode (Main-Class of the jar), launcher discovery
+src/bridge/             bootstrap bridge class (compiled by tools/gen_bridge.py into agent/BridgeBytes)
 com.terraformersmc.modmenu.api   compile-only Mod Menu stubs (excluded from the jar)
 src/main/rules/rules.txt         readable rules (encoded at build time)
 tools/add_reported_hashes.py     used by the rules-update workflow (confirmed-rat label)
+tools/review.py                  reviewed list: verified/revoke labels, trusted-developer auto reviews
 ```

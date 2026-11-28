@@ -69,6 +69,18 @@ public final class AntiRatConfig {
     /** Once per launch: compare this jar with the official GitHub release and look for a newer version. */
     public boolean checkForUpdates = true;
 
+    /**
+     * Hardened mode: AntiRat's Java agent hooks network, files, programs and native code inside the JDK, so rats
+     * can't get around the protection with raw sockets, the OS command line, JNA or by reading Discord/browser files.
+     */
+    public boolean hardenedMode = true;
+
+    /** Attach the agent automatically at startup (otherwise only via -javaagent in the launcher's JVM arguments). */
+    public boolean hardenedSelfAttach = true;
+
+    /** Block native libraries of every unreviewed mod (default: only of suspicious mods; others are reported). */
+    public boolean hardenedBlockNativeLibraries = false;
+
     /** "auto" (Minecraft's language), or one of {@link Lang#SUPPORTED}. */
     public String language = "auto";
 

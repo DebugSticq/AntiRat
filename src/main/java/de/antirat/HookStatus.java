@@ -39,6 +39,10 @@ public final class HookStatus {
         out.add(new Line(guard ? 0 : (cfg != null && cfg.networkGuard ? 2 : 1), "self.network",
                 guard ? Lang.t("gui.on") + " (" + NetworkGuard.blockedCount() + ")" : Lang.t("gui.off")));
 
+        boolean hardOn = cfg != null && cfg.hardenedMode;
+        out.add(new Line(Hardening.active() ? 0 : (hardOn ? 2 : 1), "self.hardened",
+                Hardening.active() ? Hardening.status() + " · " + Lang.t("self.blocked", Hardening.blockedCount()) : Hardening.status()));
+
         List<AntiRat.ScanResult> scans = AntiRat.scanResults();
         long verified = scans.stream().filter(r -> "verified".equals(r.modrinth())).count();
         long offline = scans.stream().filter(r -> "unknown".equals(r.modrinth())).count();

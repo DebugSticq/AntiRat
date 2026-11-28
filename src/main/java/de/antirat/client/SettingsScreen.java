@@ -89,6 +89,7 @@ public final class SettingsScreen extends BaseScreen {
         });
         y += row;
         toggle(l, y, cfg, "opt.updates", () -> cfg.checkForUpdates, v -> cfg.checkForUpdates = v);
+        toggle(r, y, cfg, "opt.hardened", () -> cfg.hardenedMode, v -> cfg.hardenedMode = v);
         y += row + 2;
 
         button(l, y, 150, Lang.t("gui.trusted", cfg.trustedMods.size()), Lang.t("tip.trusted"),

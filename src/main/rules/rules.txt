@@ -8,7 +8,7 @@
 #   const|<name>|<value>                          internal strings
 #   hash|<sha256>|<comment>                       jar files that are known rats (blocklist)
 # Backslashes are literal (a single \ means one backslash).
-version|4
+version|5
 
 rule|10|EXFIL|discord.com/api/webhooks|Discord webhook URL
 rule|10|EXFIL|discordapp.com/api/webhooks|Discord webhook URL
@@ -108,10 +108,29 @@ const|tokenkey|accessToken
 const|sourcemethods|getAccessToken,getSessionId,getLaunchArguments
 const|sanitizer|joinServer
 const|multimclaunchers|PrismLauncher,PolyMC,MultiMC
-const|shellmarkers|cmd,cmd.exe,powershell,powershell.exe,pwsh,schtasks,schtasks.exe,reg,reg.exe,wscript,cscript,mshta,rundll32,regsvr32,/bin/sh,/bin/bash,bash,sh,curl,wget,certutil,bitsadmin
+const|shellmarkers|cmd,cmd.exe,powershell,powershell.exe,pwsh,pwsh.exe,schtasks,schtasks.exe,reg,reg.exe,wscript,wscript.exe,cscript,cscript.exe,mshta,mshta.exe,rundll32,rundll32.exe,regsvr32,regsvr32.exe,wmic,wmic.exe,/bin/sh,/bin/bash,bash,sh,zsh,curl,curl.exe,wget,certutil,certutil.exe,bitsadmin,bitsadmin.exe,osascript,launchctl,crontab
 const|shellduplicates|powershell
 const|persistmarkers|Start Menu\Programs\Startup,Start Menu/Programs/Startup,CurrentVersion\Run,LaunchAgents,.config/autostart,crontab,/etc/cron,systemd/user
 const|webhookbase|https://discord.com/api/webhooks/
+
+# ---- hardened mode (Java agent): protected files, dangerous native functions, outgoing data patterns
+# category:substring of the normalized path (lower case, forward slashes). Mods may never read these.
+const|protectedpaths|discord:/discord/local storage/,discord:/discordcanary/local storage/,discord:/discordptb/local storage/,discord:/lightcord/local storage/,discord:/vesktop/sessiondata/local storage/,discord:/discord/local state,discord:/discordcanary/local state,discord:/discordptb/local state,browser:/login data,browser:/network/cookies,browser:/user data/local state,browser:/user data/default/cookies,browser:/web data,browser:/key4.db,browser:/logins.json,browser:/cookies.sqlite,browser:/opera stable/local state,wallet:/exodus/exodus.wallet,wallet:electrum/wallets,wallet:/atomic/local storage,wallet:/ethereum/keystore,wallet:/nkbihfbeogaeaoehlefnkodbefgpgknn,wallet:/bitcoin/wallets,wallet:/wallet.dat,wallet:/coinomi/,wallet:/guarda/,wallet:/jaxx/,wallet:/ledger live/,telegram:/telegram desktop/tdata,accounts:/launcher_accounts.json,accounts:/launcher_accounts_microsoft_store.json,accounts:/launcher_msa_credentials,accounts:/essential/microsoft_accounts.json,accounts:/feather/accounts.json,accounts:/settings/game/accounts.json,accounts:/prismlauncher/accounts.json,accounts:/polymc/accounts.json,accounts:/multimc/accounts.json,accounts:/modrinthapp/app.db,accounts:/com.modrinth.theseus/app.db,accounts:/atlauncher/configs/accounts.json,accounts:/pandoralauncher/accounts,accounts:/sklauncher/accounts,accounts:/.tlauncher/,keys:/.ssh/id_,keys:/.aws/credentials,keys:/.git-credentials
+# /proc/<pid>/<file> that contain the command line or memory
+const|procprefix|/proc/
+const|procfiles|cmdline,environ,mem,maps
+# native functions mods may not call (JNA, Panama): command line, process memory, password stores, keyloggers, native network
+const|nativeblock|GetCommandLineW,GetCommandLineA,CommandLineToArgvW,NtQueryInformationProcess,ReadProcessMemory,WriteProcessMemory,VirtualAllocEx,CreateRemoteThread,CryptUnprotectData,CredReadW,CredReadA,CredEnumerateW,CredEnumerateA,SetWindowsHookExW,SetWindowsHookExA,GetAsyncKeyState,GetClipboardData,URLDownloadToFileW,URLDownloadToFileA,InternetOpenUrlW,InternetOpenUrlA,HttpSendRequestW,HttpSendRequestA,WinHttpSendRequest,RegSetValueExW,RegSetValueExA,SecKeychainFindGenericPassword,SecItemCopyMatching,ptrace
+# hosts that may receive the real session token
+const|tokenhosts|mojang.com,minecraftservices.com,minecraft.net,xboxlive.com,live.com,microsoft.com,microsoftonline.com
+# programs started from these folders are blocked (dropped payloads)
+const|dropdirs|/appdata/local/temp/,/windows/temp/,/tmp/,/var/tmp/,/downloads/
+# plaintext request starts that post to webhooks
+const|webhookposts|POST /api/webhooks/,POST /api/v10/webhooks/,POST /api/v9/webhooks/,POST /api/v8/webhooks/,POST /api/v6/webhooks/
+# arguments that read other processes' command lines
+const|cmdlinemarkers|win32_process,commandline
+# opening links/files is fine even though rundll32 is a shell marker
+const|execallowed|rundll32 url.dll,FileProtocolHandler;rundll32.exe url.dll,FileProtocolHandler;xdg-open;open;explorer;explorer.exe
 
 # known rats (SHA-256 of the jar) - add via signed rule updates
 

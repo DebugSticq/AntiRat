@@ -23,6 +23,7 @@ public final class Stats {
     public static final String QUARANTINED = "jarsQuarantined";
     public static final String WEBHOOKS_DISABLED = "webhooksDeactivated";
     public static final String MOJANG_SWAPS = "mojangLoginsAllowed";
+    public static final String HARDENED_BLOCKS = "hardenedBlocks";
 
     private static final Map<String, Long> COUNTERS = new LinkedHashMap<>();
     private static final Map<String, Long> RULE_HITS = new TreeMap<>();
