@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "id": "antirat-test-rat",
+  "version": "1.0.0",
+  "name": "AntiRat Sandbox Test (harmless fake rat)",
+  "description": "HARMLESS test mod for the AntiRat sandbox. Behaves like a token stealer but only talks to the non-existent domain antirat-test.invalid. Do not use outside testing.",
+  "authors": ["DebugSticq"],
+  "license": "MIT",
+  "environment": "client",
+  "entrypoints": { "client": ["de.antirat.testrat.TestRat"] },
+  "depends": { "fabricloader": ">=0.15.0", "minecraft": "*", "java": ">=21" }
+}
