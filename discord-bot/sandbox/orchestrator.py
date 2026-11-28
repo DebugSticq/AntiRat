@@ -612,7 +612,7 @@ def build_report(jar: Path, work: Path, canaries: dict[str, str], seconds: int, 
         "files": files[:100], "processes": procs[:50], "drops": drops[:100], "sockets": sockets[:100],
         "tlsErrors": tls_errors, "observerErrors": errors[:10],
         "game": {"started": started_ok, "reachedTitle": bool(status.get("reachedTitle")),
-                 "bootSeconds": status.get("bootSeconds"), "crash": status.get("crash", ""), "crashDetails": details, "gl": status.get("gl", ""),
+                 "bootSeconds": status.get("bootSeconds"), "crash": status.get("crash", ""), "crashDetails": details, "gl": status.get("gl", ""), "backend": status.get("backend", ""),
                  "exitCode": status.get("exitCode")},
     }
 

@@ -27,12 +27,12 @@ MAX_LOG = 5 * 1024 * 1024
 
 TITLE = re.compile(r"(Sound engine started|minecraft:textures/atlas/blocks\.png-atlas|Created: \d+x\d+x\d+ "
                    r"minecraft:textures/atlas)")
-CRASH = re.compile(r"(Incompatible mods? (found|set)|OpenGL|GLFW|GlDevice|Unable to create|Failed to create GL|Mod resolution (failed|encountered)|---- Minecraft Crash Report|"
+CRASH = re.compile(r"(Incompatible mods? (found|set)|Failed to create backend|GLFW error|Unable to create|NoSuchFileException: /opt/mc/assets|Mod resolution (failed|encountered)|---- Minecraft Crash Report|"
                    r"Exception in thread \"main\"|UnsupportedClassVersionError|requires (version|any version of) |"
                    r"Failed to (create|initialize) (window|the game)|GLFW error|Could not find or load main class)")
 
 status: dict = {"started": False, "reachedTitle": False, "bootSeconds": None, "crash": "", "crashDetails": [],
-                "exitCode": None, "modName": "", "gl": ""}
+                "exitCode": None, "modName": "", "gl": "", "backend": ""}
 lock = threading.Lock()
 
 
@@ -139,6 +139,13 @@ def pump(proc: subprocess.Popen, t0: float) -> None:
                 status["bootSeconds"] = int(time.time() - t0)
                 save_status()
             stripped = line.strip()
+            backend = re.search(r"Using graphics backend (\w+)", line)
+            if backend:
+                # OpenGL failed but the game switched to another backend (e.g. Vulkan): that was not the crash
+                status["backend"] = backend.group(1)
+                status["crash"], status["crashDetails"], details_left = "", [], 0
+                save_status()
+                continue
             if details_left > 0 and stripped and not stripped.startswith("at ") and not stripped.startswith("..."):
                 details_left -= 1  # keep messages and "Caused by:" lines, skip stack frames
                 status["crashDetails"].append(re.sub(r"^\[[^\]]*\]\s*(\[[^\]]*\]:?\s*)?", "", stripped)[:300])

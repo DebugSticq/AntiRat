@@ -85,7 +85,8 @@ class SandboxReport:
         if deps.get("missing"):
             dep_note += "\n-# Could not get: " + ", ".join(code(x) for x in deps["missing"][:5])
         if g.get("reachedTitle") and not g.get("crashDetails"):
-            game_line = f"Started normally (title screen after {g.get('bootSeconds', '?')}s)"
+            game_line = f"Started normally (title screen after {g.get('bootSeconds', '?')}s" + (
+                f", {g['backend']}" if g.get("backend") else "") + ")"
         elif g.get("started"):
             game_line = "Started, did not reach the title screen" + (f": {code(g['crash'][:150])}" if g.get("crash") else "")
         else:
@@ -95,7 +96,7 @@ class SandboxReport:
                 and "Mod resolution" not in g.get("crash", "") and "Incompatible" not in g.get("crash", "") else "Mod not loaded:"
             game_line = label + "\n" + "\n".join(code(x[:140]) for x in g["crashDetails"][:4])
             if g.get("gl"):
-                game_line += f"\n-# Graphics: {g['gl'][:120]}"
+                game_line += f"\n-# Graphics: {g['gl'][:120]}" + (f" · backend {g['backend']}" if g.get("backend") else "")
         if g.get("unsupportedVersion"):
             game_line = f"Not started - the mod is built for Minecraft {code(g['unsupportedVersion'])}"
         elif d.get("minecraft"):
