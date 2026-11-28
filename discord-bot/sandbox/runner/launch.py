@@ -174,17 +174,36 @@ def main() -> int:
                      "MESA_GL_VERSION_OVERRIDE": "4.6", "MESA_GLSL_VERSION_OVERRIDE": "460",
                      "LP_NUM_THREADS": "2", "ALSOFT_DRIVERS": "null", "HOME": str(HOME), "USER": "player"})
 
-    xvfb = subprocess.Popen(["Xvfb", ":99", "-screen", "0", "1280x720x24", "-nolisten", "tcp", "+extension", "GLX",
-                             "+render", "-noreset"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    time.sleep(1.5)
-    try:  # which OpenGL the game will get - shown in the report when the game cannot start
-        info = subprocess.run(["glxinfo", "-B"], env=game_env, capture_output=True, text=True, timeout=20).stdout
-        (OUT / "glinfo.txt").write_text(info[:4000])
-        renderer = re.search(r"OpenGL renderer string: (.+)", info)
-        core = re.search(r"OpenGL core profile version string: (.+)", info)
-        status["gl"] = ((renderer.group(1) if renderer else "no OpenGL") + " / " + (core.group(1) if core else "?"))[:160]
-    except Exception as ex:
-        status["gl"] = f"glxinfo failed: {ex}"[:160]
+    # Try several virtual screen setups until GLX offers a usable OpenGL visual (Minecraft needs one for its window).
+    xvfb, gl_ok = None, False
+    attempts = [["-screen", "0", "1280x720x24"], ["-screen", "0", "1280x720x24+32"],
+                ["-screen", "0", "1280x720x24", "-pixdepths", "24", "32"]]
+    for i, screen in enumerate(attempts):
+        if xvfb:
+            xvfb.kill()
+            xvfb.wait()
+        xlog = (OUT / f"xvfb{i}.log").open("wb")
+        xvfb = subprocess.Popen(["Xvfb", ":99", *screen, "-nolisten", "tcp", "+extension", "GLX", "+render", "-noreset"],
+                                stdout=xlog, stderr=subprocess.STDOUT)
+        time.sleep(1.5)
+        try:
+            info = subprocess.run(["glxinfo"], env=game_env, capture_output=True, text=True, timeout=30)
+            text = info.stdout + info.stderr
+            (OUT / f"glinfo{i}.txt").write_text(text[:20000])
+            renderer = re.search(r"OpenGL renderer string: (.+)", text)
+            core = re.search(r"OpenGL core profile version string: (.+)", text)
+            visuals = len(re.findall(r"^0x[0-9a-f]+ +\d+ +(tc|dc)", text, re.M))
+            status["gl"] = (f"screen {' '.join(screen[2:])}: " + (renderer.group(1) if renderer else "no OpenGL")
+                            + " / " + (core.group(1) if core else "?") + f" / {visuals} GLX visuals")[:200]
+            if renderer and visuals > 0:
+                gl_ok = True
+                break
+            if not renderer:
+                err = next((l for l in text.splitlines() if "error" in l.lower() or "couldn't" in l.lower()), "")
+                status["gl"] += f" ({err[:80]})" if err else ""
+        except Exception as ex:
+            status["gl"] = f"glxinfo failed: {ex}"[:200]
+    status["glOk"] = gl_ok
     save_status()
     cmd = ["java", "-Xms512m", "-Xmx2g", "-XX:+UseG1GC",
            "-javaagent:/opt/sb/observe.jar", "-Dantirat.sb.events=/sb/out/events.jsonl", f"-Dantirat.sb.game={GAME}",
