@@ -5,6 +5,6 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 docker build -t antirat-sandbox-sinkhole:latest sinkhole
-docker build -t antirat-sandbox-runner:latest \
+docker build -t antirat-sandbox-runner:latest --label antirat.mc="${MC_VERSION:-26.3}" \
   --build-arg MC_VERSION="${MC_VERSION:-26.3}" --build-arg FULL_ASSETS="${FULL_ASSETS:-0}" runner
 echo "Done. Test with:  python3 -m sandbox.orchestrator /path/to/mod.jar --runtime runsc"

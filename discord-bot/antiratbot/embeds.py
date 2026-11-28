@@ -142,7 +142,7 @@ def sandbox_embed(rep: "SandboxReport", bot_user: discord.abc.User | None, full:
         "malicious": f"{e('danger')}  Malicious behaviour observed",
         "suspicious": f"{e('warn')}  Suspicious behaviour observed",
         "nothing": f"{e('safe')}  Nothing malicious observed",
-        "failed": f"{e('warn')}  Sandbox run inconclusive",
+        "failed": f"{e('warn')}  Inconclusive - the mod did not run",
     }[rep.verdict]
     em = discord.Embed(colour=colour, title=title, description=f"**{clip(rep.mod_name, 80)}**\n{rep.summary}")
     em.set_author(name=f"Sandbox · {clip(rep.file, 60)}")

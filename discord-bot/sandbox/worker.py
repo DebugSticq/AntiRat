@@ -153,7 +153,7 @@ def make_handler(w: Worker):
                     with tempfile.TemporaryDirectory(prefix="antirat-upload-") as tmp:
                         jar = Path(tmp) / name
                         jar.write_bytes(body)
-                        report = orchestrator.run_sandbox(jar, runtime=w.runtime, seconds=seconds)
+                        report = orchestrator.run_sandbox(jar, runtime=w.runtime, seconds=seconds, name=name)
                         w.runs += 1
                 self._send(200, report)
             except Exception as ex:

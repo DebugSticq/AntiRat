@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import base64
 import datetime
+import hashlib
 import io
 import ipaddress
 import json
@@ -28,6 +29,8 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.parse
+import urllib.request
 import uuid
 import zipfile
 from pathlib import Path
@@ -135,11 +138,84 @@ def _free_subnet() -> str:
     raise RuntimeError("no free subnet for the sandbox network")
 
 
+# ------------------------------------------------------------------------------------- dependencies
+
+BUILTIN = {"minecraft", "fabricloader", "java", "fabric-api", "fabric", "quilt_loader"}
+ALIASES = {"cloth-config2": "cloth-config", "yet_another_config_lib_v3": "yacl", "fabric-language-kotlin": "fabric-language-kotlin",
+           "owo": "owo-lib", "geckolib3": "geckolib", "architectury": "architectury-api", "rei": "rei"}
+MAX_DEPS = 8
+MAX_DEP_BYTES = 40 * 1024 * 1024
+
+
+def image_mc_version() -> str:
+    try:
+        out = _docker("image", "inspect", "--format", "{{index .Config.Labels \"antirat.mc\"}}", RUNNER_IMAGE,
+                      timeout=20).stdout.strip()
+        if out and out != "<no value>":
+            return out
+    except Exception:
+        pass
+    return os.environ.get("SANDBOX_MC_VERSION", "26.3")
+
+
+def required_mods(jar: Path) -> list[str]:
+    try:
+        with zipfile.ZipFile(jar) as z:
+            meta = json.loads(z.read("fabric.mod.json").decode("utf-8", "replace"))
+            nested = {Path(n).name for n in z.namelist() if n.startswith("META-INF/jars/") and n.endswith(".jar")}
+    except Exception:
+        return []
+    deps = meta.get("depends") or {}
+    out = []
+    for dep in deps:
+        if dep in BUILTIN or dep.startswith("fabric-") and dep.endswith(("-api", "-api-v1", "-api-v2", "-v1", "-v2", "-v3")):
+            continue
+        if any(dep.replace("_", "-") in n.replace("_", "-") for n in nested):
+            continue  # shipped inside the jar
+        out.append(dep)
+    return out[:MAX_DEPS]
+
+
+def fetch_dependencies(jar: Path, dest: Path, mc: str) -> tuple[list[Path], list[str]]:
+    """Downloads required mods from Modrinth (trusted source, SHA-512 verified) so the uploaded mod can load."""
+    got, missing = [], []
+    ua = {"User-Agent": "antirat-sandbox (github.com/DebugSticq/AntiRat)"}
+    for dep in required_mods(jar):
+        slug = ALIASES.get(dep, dep)
+        try:
+            q = urllib.parse.urlencode({"loaders": json.dumps(["fabric"]), "game_versions": json.dumps([mc])})
+            req = urllib.request.Request(f"https://api.modrinth.com/v2/project/{urllib.parse.quote(slug)}/version?{q}",
+                                         headers=ua)
+            with urllib.request.urlopen(req, timeout=20) as r:
+                versions = json.loads(r.read())
+            if not versions:
+                missing.append(dep)
+                continue
+            f = next((x for x in versions[0]["files"] if x.get("primary")), versions[0]["files"][0])
+            if f.get("size", 0) > MAX_DEP_BYTES:
+                missing.append(dep)
+                continue
+            with urllib.request.urlopen(urllib.request.Request(f["url"], headers=ua), timeout=60) as r:
+                data = r.read(MAX_DEP_BYTES + 1)
+            if hashlib.sha512(data).hexdigest() != f["hashes"]["sha512"]:
+                missing.append(dep)
+                continue
+            target = dest / ("dep-" + re.sub(r"[^A-Za-z0-9._-]", "_", f["filename"]))
+            target.write_bytes(data)
+            got.append(target)
+        except Exception:
+            missing.append(dep)
+    return got, missing
+
+
 # ------------------------------------------------------------------------------------------- the run
 
-def run_sandbox(jar: Path, *, runtime: str = "runsc", seconds: int = 120, extra_mods: list[Path] | None = None
-                ) -> dict[str, Any]:
+def run_sandbox(jar: Path, *, runtime: str = "runsc", seconds: int = 120, extra_mods: list[Path] | None = None,
+                name: str | None = None, fetch_deps: bool = True) -> dict[str, Any]:
     jar = Path(jar).resolve()
+    display = re.sub(r"[^A-Za-z0-9._ +()-]", "_", os.path.basename(name or jar.name))[:100] or "mod.jar"
+    if not display.lower().endswith(".jar"):
+        display += ".jar"
     run_id = uuid.uuid4().hex[:12]
     work = Path(tempfile.mkdtemp(prefix=PREFIX))
     os.chmod(work, 0o700)
@@ -149,9 +225,10 @@ def run_sandbox(jar: Path, *, runtime: str = "runsc", seconds: int = 120, extra_
     try:
         mods = work / "mods"
         mods.mkdir()
-        shutil.copy2(jar, mods / jar.name)
+        shutil.copy2(jar, mods / display)
         for m in extra_mods or []:
             shutil.copy2(m, mods / m.name)
+        deps_got, deps_missing = (fetch_dependencies(jar, mods, image_mc_version()) if fetch_deps else ([], []))
         for p in mods.iterdir():
             os.chmod(p, 0o444)
         os.chmod(mods, 0o555)
@@ -212,7 +289,10 @@ def run_sandbox(jar: Path, *, runtime: str = "runsc", seconds: int = 120, extra_
             pass
         _docker("rm", "-f", runner_name, check=False)
         time.sleep(1)  # let the sinkhole write its last lines
-        return build_report(jar, work, canaries, seconds, time.time() - started)
+        report = build_report(jar, work, canaries, seconds, time.time() - started)
+        report["file"] = display
+        report["dependencies"] = {"added": [p.name[4:] for p in deps_got], "missing": deps_missing}
+        return report
     finally:
         _docker("rm", "-f", runner_name, sink_name, check=False, timeout=60)
         _docker("network", "rm", net, check=False, timeout=60)
@@ -298,6 +378,8 @@ SENSITIVE = [
     ("system accounts", re.compile(r"^/etc/(passwd|shadow)$")),
     ("other mods", re.compile(r"^/sb/game/mods/")),
 ]
+NOISE_WRITES = re.compile(r"^(/tmp/|/sb/game/(logs|config|saves|crash-reports|screenshots|debug|data|\.fabric|resourcepacks)/|"
+                          r"/sb/game/options\.txt$|/home/player/\.(java|cache|local/share/fonts|config/fontconfig)/|/sb/out/)")
 PERSIST = re.compile(r"(/\.config/autostart/|/\.config/systemd/|/etc/cron|/\.bashrc$|/\.profile$|/\.zshrc$|"
                      r"Start Menu/Programs/Startup|/LaunchAgents/|/sb/game/mods/)", re.I)
 
@@ -352,9 +434,11 @@ def build_report(jar: Path, work: Path, canaries: dict[str, str], seconds: int, 
             token_reads.append(by)
         elif t == "file":
             path = str(e.get("path", ""))
+            if path and not path.startswith("/"):
+                path = "/sb/game/" + path  # JFR reports paths relative to the game directory as given
             what = next((name for name, rx in SENSITIVE if rx.search(path)), "")
             if e.get("op") == "write":
-                if PERSIST.search(path) or not path.startswith("/sb/game/"):
+                if PERSIST.search(path) or not NOISE_WRITES.search(path) and not path.startswith("/sb/game/"):
                     drops.append(path)
             elif what:
                 files.append({"path": path, "what": what, "by": by, "sensitive": True})
@@ -396,12 +480,20 @@ def build_report(jar: Path, work: Path, canaries: dict[str, str], seconds: int, 
         reasons_sus.append("opened raw connections on port " + ", ".join(str(t["port"]) for t in tcp[:5]))
 
     started_ok = bool(status.get("started"))
+    crash = str(status.get("crash", ""))
+    details = [d for d in status.get("crashDetails", []) if d][:8]
+    not_loaded = bool(re.search(r"Mod resolution|Incompatible mod|requires (version|any version)", crash + " ".join(details)))
     if reasons_bad:
         verdict, summary = "malicious", "The mod " + "; ".join(reasons_bad) + "."
     elif reasons_sus:
         verdict, summary = "suspicious", "The mod " + "; ".join(reasons_sus) + "."
-    elif not started_ok and not events:
-        verdict, summary = "failed", "The game did not start, so nothing could be observed."
+    elif not_loaded:
+        why = "; ".join(details[:3]) or crash
+        verdict, summary = "failed", ("Fabric could not load the mod (missing dependency or other Minecraft version), "
+                                      "so its code never ran: " + why[:400])
+    elif not started_ok or (not status.get("reachedTitle") and not reasons_sus and not token_reads):
+        verdict, summary = "failed", "The game did not start properly, so the mod could not be observed." + (
+            f" ({crash[:200]})" if crash else "")
     else:
         verdict = "nothing"
         summary = ("No token theft, data upload, hidden program or suspicious connection was observed while the game "
@@ -414,7 +506,7 @@ def build_report(jar: Path, work: Path, canaries: dict[str, str], seconds: int, 
         "files": files[:100], "processes": procs[:50], "drops": drops[:100], "sockets": sockets[:100],
         "tlsErrors": tls_errors, "observerErrors": errors[:10],
         "game": {"started": started_ok, "reachedTitle": bool(status.get("reachedTitle")),
-                 "bootSeconds": status.get("bootSeconds"), "crash": status.get("crash", ""),
+                 "bootSeconds": status.get("bootSeconds"), "crash": status.get("crash", ""), "crashDetails": details,
                  "exitCode": status.get("exitCode")},
     }
 

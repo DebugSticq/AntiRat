@@ -78,12 +78,21 @@ class SandboxReport:
         persist = [code(_short(p)) for p in d.get("drops", [])]
 
         g = d.get("game", {})
-        if g.get("reachedTitle"):
+        deps = d.get("dependencies", {})
+        dep_note = ""
+        if deps.get("added"):
+            dep_note += "\n-# Added from Modrinth: " + ", ".join(code(x) for x in deps["added"][:5])
+        if deps.get("missing"):
+            dep_note += "\n-# Could not get: " + ", ".join(code(x) for x in deps["missing"][:5])
+        if g.get("reachedTitle") and not g.get("crashDetails"):
             game_line = f"Started normally (title screen after {g.get('bootSeconds', '?')}s)"
         elif g.get("started"):
             game_line = "Started, did not reach the title screen" + (f": {code(g['crash'][:150])}" if g.get("crash") else "")
         else:
             game_line = "Did not start" + (f": {code(g.get('crash', '')[:200])}" if g.get("crash") else "")
+        if g.get("crashDetails"):
+            game_line = "Mod not loaded:\n" + "\n".join(code(x[:140]) for x in g["crashDetails"][:4])
+        game_line += dep_note
         return SandboxReport(
             file=d.get("file", "?"), mod_name=d.get("modName") or d.get("file", "?"), verdict=d.get("verdict", "failed"),
             summary=d.get("summary", ""), seconds=int(d.get("seconds", 0)), token_line=token_line, game_line=game_line,
@@ -152,13 +161,13 @@ class SandboxManager:
         except Exception as ex:
             return False, f"worker {self.bot.cfg.sandbox_url} not reachable: {ex}"
 
-    async def _remote_run(self, jar: Path) -> dict[str, Any]:
+    async def _remote_run(self, jar: Path, name: str) -> dict[str, Any]:
         import aiohttp
         from urllib.parse import quote
         session = self.bot.http_session
         assert session is not None
         body = jar.read_bytes()
-        url = f"{self.bot.cfg.sandbox_url}/run?seconds={self.bot.cfg.sandbox_seconds}&name={quote(jar.name)}"
+        url = f"{self.bot.cfg.sandbox_url}/run?seconds={self.bot.cfg.sandbox_seconds}&name={quote(name)}"
         async with session.post(url, data=body, headers=self._headers("POST", "/run", body) |
                                 {"Content-Type": "application/java-archive"},
                                 timeout=aiohttp.ClientTimeout(total=self.bot.cfg.sandbox_seconds + 600)) as r:
@@ -212,12 +221,13 @@ class SandboxManager:
         self.queue.put_nowait(job)
         return self.position()
 
-    async def _run(self, jar: Path) -> dict[str, Any]:
+    async def _run(self, job: "Job") -> dict[str, Any]:
+        name = job.display if job.display.lower().endswith(".jar") else job.display + ".jar"
         if self.remote:
-            return await self._remote_run(jar)
+            return await self._remote_run(job.jar, name)
         from sandbox import orchestrator
-        return await asyncio.to_thread(orchestrator.run_sandbox, jar, runtime=self.bot.cfg.sandbox_runtime,
-                                       seconds=self.bot.cfg.sandbox_seconds)
+        return await asyncio.to_thread(orchestrator.run_sandbox, job.jar, runtime=self.bot.cfg.sandbox_runtime,
+                                       seconds=self.bot.cfg.sandbox_seconds, name=name)
 
     async def _work(self) -> None:
         while True:
@@ -225,7 +235,7 @@ class SandboxManager:
             self.running = job
             try:
                 await job.on_start()
-                data = await self._run(job.jar)
+                data = await self._run(job)
                 self.bot.store.incr("stats", "sandbox")
                 await job.on_done(SandboxReport.from_json(data), None)
             except asyncio.CancelledError:

@@ -31,8 +31,8 @@ CRASH = re.compile(r"(Incompatible mods? (found|set)|Mod resolution (failed|enco
                    r"Exception in thread \"main\"|UnsupportedClassVersionError|requires (version|any version of) |"
                    r"Failed to (create|initialize) (window|the game)|GLFW error|Could not find or load main class)")
 
-status: dict = {"started": False, "reachedTitle": False, "bootSeconds": None, "crash": "", "exitCode": None,
-                "modName": ""}
+status: dict = {"started": False, "reachedTitle": False, "bootSeconds": None, "crash": "", "crashDetails": [],
+                "exitCode": None, "modName": ""}
 lock = threading.Lock()
 
 
@@ -126,6 +126,7 @@ def truststore() -> Path:
 
 def pump(proc: subprocess.Popen, t0: float) -> None:
     written = 0
+    details_left = 0
     with (OUT / "game.log").open("wb") as log:
         for raw in iter(proc.stdout.readline, b""):
             if written < MAX_LOG:
@@ -137,8 +138,13 @@ def pump(proc: subprocess.Popen, t0: float) -> None:
                 status["reachedTitle"] = True
                 status["bootSeconds"] = int(time.time() - t0)
                 save_status()
+            if details_left > 0 and line.strip():
+                details_left -= 1
+                status["crashDetails"].append(re.sub(r"^\[[^\]]*\]\s*(\[[^\]]*\]:?\s*)?", "", line.strip())[:300])
+                save_status()
             if not status["crash"] and CRASH.search(line):
                 status["crash"] = line.strip()[:400]
+                details_left = 10  # Fabric lists the missing/incompatible mods on the next lines
                 save_status()
 
 
