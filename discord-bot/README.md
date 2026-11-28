@@ -8,15 +8,25 @@ layout with one command. Everything uses slash commands.
 |---|---|
 | `/scan file` | Static scan of a jar (bytecode rules, data flow, obfuscation, hidden programs, Modrinth, blocklist) |
 | `/sandbox file` | Starts the jar in the isolated sandbox and reports what it tried to steal, run or send |
+| `/scan-url url` | Same check for a jar behind a download link - nobody has to download it |
 | `/hash value` | SHA-256 / SHA-1 lookup on the blocklist (family + source) |
 | `/report [file]` | Rat report as a forum post; moderators confirm/reject with buttons |
 | `/hacked` | Step-by-step guide after running a rat |
 | `/about` `/download` `/stats` `/help` | Info, official download, statistics, command list |
+| `/status` | Is everything working (scanner, sandbox, GitHub, VirusTotal) |
 | `/setup` | Admin: creates roles, channels, permissions, AutoMod, server settings and info panels |
 
-Automatic features: every `.jar` posted in the scan channel is scanned (dangerous files are removed), leaked tokens
-and webhook URLs are deleted with a DM explaining what to do, members verify with a button, ping roles are
-self-assignable, new AntiRat releases and blocklist updates are announced.
+Automatic features:
+* every `.jar` and every download link to a jar (Discord, GitHub, Modrinth, CurseForge, GitLab, Codeberg, Dropbox) is
+  scanned; dangerous files and links are removed
+* optional **VirusTotal** lookup of the SHA-256 (free API key; the file itself is never uploaded)
+* **private help threads**: a button in #i-got-ratted opens a thread only the member and the moderators can see,
+  with a checklist to tick off the recovery steps
+* **status watch**: staff get a message in the mod log when the scanner, GitHub or the sandbox stops (or starts)
+  working; the sandbox reconnects by itself
+* leaked tokens and webhook URLs are deleted with a DM explaining what to do, members verify with a button, ping
+  roles are self-assignable, new AntiRat releases and blocklist updates are announced
+* 35 custom pixel-art emojis (application emojis, uploaded automatically; `assets/make_emojis.py` draws them)
 
 ## 1. Create the bot (Discord Developer Portal)
 

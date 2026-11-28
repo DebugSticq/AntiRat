@@ -92,7 +92,8 @@ STAFF_EXTRA = {"view_channel": True, "send_messages": True, "manage_messages": T
 # What the bot itself needs in every channel it manages.
 BOT_PERMS = {"view_channel": True, "send_messages": True, "send_messages_in_threads": True, "embed_links": True,
              "attach_files": True, "read_message_history": True, "manage_messages": True, "manage_threads": True,
-             "create_public_threads": True, "use_external_emojis": True, "mention_everyone": True}
+             "create_public_threads": True, "create_private_threads": True, "use_external_emojis": True,
+             "mention_everyone": True}
 
 
 @dataclass(frozen=True)

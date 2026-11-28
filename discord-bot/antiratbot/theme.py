@@ -33,6 +33,22 @@ FALLBACK = {
     "ar_help": "🛟",
     "ar_lock": "🔒",
     "ar_rat": "🐀",
+    "ar_online": "🟢",
+    "ar_offline": "🔴",
+    "ar_link": "🔗",
+    "ar_download": "📥",
+    "ar_ticket": "🎫",
+    "ar_chat": "💬",
+    "ar_check": "✅",
+    "ar_uncheck": "⬜",
+    "ar_clock": "🕒",
+    "ar_server": "🖥️",
+    "ar_bell": "🔔",
+    "ar_trophy": "🏆",
+    "ar_eye": "👁️",
+    "ar_radar": "📡",
+    "ar_jar": "🫙",
+    "ar_code": "🧩",
 }
 
 _resolved: dict[str, str] = {}

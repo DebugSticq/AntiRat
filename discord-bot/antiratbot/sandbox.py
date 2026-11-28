@@ -201,10 +201,35 @@ class SandboxManager:
                 ok, why = False, str(ex)
         self.ready, self.problem = ok, why
         if ok:
-            self.worker = asyncio.create_task(self._work(), name="sandbox-worker")
+            self._ensure_worker()
             log.info("Sandbox ready (%s)", why)
         else:
             log.error("Sandbox disabled: %s", why)
+
+    def _ensure_worker(self) -> None:
+        if self.worker is None or self.worker.done():
+            self.worker = asyncio.create_task(self._work(), name="sandbox-worker")
+
+    async def recheck(self) -> tuple[bool, str]:
+        """Periodic health check: re-enables the sandbox when the worker comes back (no bot restart needed)."""
+        if not self.bot.cfg.sandbox_enabled:
+            return False, "disabled in .env"
+        if self.remote:
+            ok, why = await self._remote_health()
+        else:
+            try:
+                from sandbox import orchestrator
+                ok, why = await asyncio.to_thread(orchestrator.preflight, self.bot.cfg.sandbox_runtime)
+            except Exception as ex:
+                ok, why = False, str(ex)
+        if ok and not self.ready:
+            log.info("Sandbox is back (%s)", why)
+        if not ok and self.ready:
+            log.warning("Sandbox went away: %s", why)
+        self.ready, self.problem = ok, why
+        if ok:
+            self._ensure_worker()
+        return ok, why
 
     async def stop(self) -> None:
         if self.worker:

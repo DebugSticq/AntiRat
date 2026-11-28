@@ -45,6 +45,8 @@ class Config:
     sandbox_auto: bool
     sandbox_url: str
     sandbox_secret: str
+    virustotal_key: str
+    link_scan: bool
 
     @property
     def max_jar_bytes(self) -> int:
@@ -75,4 +77,6 @@ class Config:
             sandbox_auto=_bool("SANDBOX_AUTO", True),
             sandbox_url=os.environ.get("SANDBOX_URL", "").strip().rstrip("/"),
             sandbox_secret=os.environ.get("SANDBOX_SECRET", "").strip(),
+            virustotal_key=os.environ.get("VIRUSTOTAL_API_KEY", "").strip(),
+            link_scan=_bool("LINK_SCAN", True),
         )

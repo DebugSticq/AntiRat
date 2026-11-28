@@ -109,7 +109,7 @@ class Report(commands.Cog):
             if role and member and role not in member.roles:
                 try:
                     await member.add_roles(role, reason="Confirmed rat report")
-                    notes.append(f"{e('safe')} {member.mention} got **{role.name}**")
+                    notes.append(f"{e('trophy')} {member.mention} is now a **{role.name}**")
                 except discord.HTTPException:
                     pass
         keep_buttons = action == "info"

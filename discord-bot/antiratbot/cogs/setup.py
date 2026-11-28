@@ -10,7 +10,7 @@ from discord.ext import commands
 
 from .. import embeds, layout
 from ..theme import FALLBACK, GREEN, YELLOW, e
-from ..views import RolesView, VerifyView, link_view
+from ..views import HelpTicketView, RolesView, VerifyView, link_view
 
 if TYPE_CHECKING:
     from ..bot import AntiRatBot
@@ -265,7 +265,7 @@ class Setup(commands.Cog):
             ("roles", "roles", embeds.roles_embed(), RolesView(), False),
             ("faq", "faq", embeds.faq_embed(), None, False),
             ("scan", "scan", embeds.scan_info_embed(self.bot.cfg.sandbox_enabled, self.bot.cfg.max_jar_mb), None, True),
-            ("ratted", "ratted", embeds.hacked_embed(self.bot.user), None, True),
+            ("ratted", "ratted", embeds.hacked_embed(self.bot.user), HelpTicketView(), True),
             ("staff", "staff", embeds.staff_info_embed(), None, True),
         ]
         done = 0

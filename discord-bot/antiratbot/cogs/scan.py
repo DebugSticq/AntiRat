@@ -51,7 +51,7 @@ class Scan(commands.Cog):
         os.replace(tmp, final)
         os.utime(final)
         # remember the original file name for the "Run in sandbox" button (the file itself is named by hash)
-        (self.bot.uploads / f"{sha}.name").write_text(os.path.basename(att.filename)[:120], encoding="utf-8")
+        self.store_name(sha, att.filename)
         return final
 
     def original_name(self, sha: str) -> str:
@@ -62,15 +62,24 @@ class Scan(commands.Cog):
 
     async def scan_attachment(self, att: discord.Attachment) -> tuple[ScanResult, Path]:
         path = await self.fetch(att)
+        return await self.scan_file(path, att.filename), path
+
+    async def scan_file(self, path: Path, filename: str) -> ScanResult:
+        """Static scan + VirusTotal hash lookup + statistics (used for uploads and links)."""
         result = await self.bot.scanner.scan(path)
-        result.file = att.filename
+        result.file = filename
+        if self.bot.virustotal.enabled and self.bot.http_session:
+            result.extra["vt"] = await self.bot.virustotal.lookup(self.bot.http_session, result.sha256)
         s = self.bot.store
         s.incr("stats", "scans")
         if result.verdict == "rat":
             s.incr("stats", "rats")
         elif result.verdict == "suspicious":
             s.incr("stats", "suspicious")
-        return result, path
+        return result
+
+    def store_name(self, sha: str, name: str) -> None:
+        (self.bot.uploads / f"{sha}.name").write_text(os.path.basename(name)[:120], encoding="utf-8")
 
     def dangerous(self, r: ScanResult) -> bool:
         return r.blocklisted or r.score >= r.threshold * 2

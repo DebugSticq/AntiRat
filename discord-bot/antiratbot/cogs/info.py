@@ -8,7 +8,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from .. import embeds
-from ..views import link_view
+from ..views import HelpTicketView, link_view
 
 if TYPE_CHECKING:
     from ..bot import AntiRatBot
@@ -38,7 +38,8 @@ class Info(commands.Cog):
     @app_commands.command(name="hacked", description="Step-by-step guide if you ran a rat")
     @app_commands.describe(private="Only you can see the guide")
     async def hacked_cmd(self, interaction: discord.Interaction, private: bool = False) -> None:
-        await interaction.response.send_message(embed=embeds.hacked_embed(self.bot.user), ephemeral=private)
+        await interaction.response.send_message(embed=embeds.hacked_embed(self.bot.user), view=HelpTicketView(),
+                                                ephemeral=private)
 
     @app_commands.command(name="download", description="Official AntiRat download")
     async def download_cmd(self, interaction: discord.Interaction) -> None:

@@ -59,7 +59,7 @@ def scan_embed(r: ScanResult, uploader: discord.abc.User | None, bot_user: disco
     em = discord.Embed(
         colour=colour,
         title=f"{e(icon)}  {title}",
-        description=f"**{clip(name, 80)}**" + (f"\n-# {meta}" if meta else "") + f"\n\n{summary}",
+        description=f"{e('jar')} **{clip(name, 80)}**" + (f"\n-# {meta}" if meta else "") + f"\n\n{summary}",
     )
     em.set_author(name=f"Scan · {clip(r.file, 60)}")
 
@@ -78,6 +78,16 @@ def scan_embed(r: ScanResult, uploader: discord.abc.User | None, bot_user: disco
         em.add_field(name="Blocklist", value=f"{e('safe')} Not listed", inline=True)
     em.add_field(name="Webhooks", value=(f"{e('webhook')} {len(r.webhooks)} found" if r.webhooks else "None"),
                  inline=True)
+    vt = r.extra.get("vt")
+    if vt is not None:
+        if not vt.known:
+            vt_text = f"{e('radar')} Unknown file\n-# never uploaded to VirusTotal"
+        elif vt.malicious or vt.suspicious:
+            vt_text = f"{e('radar')} **{vt.malicious + vt.suspicious}/{vt.total}** engines" + (
+                f"\n-# {clip(', '.join(vt.names), 80)}" if vt.names else "")
+        else:
+            vt_text = f"{e('radar')} 0/{vt.total} engines"
+        em.add_field(name="VirusTotal", value=vt_text, inline=True)
 
     findings = sorted((f for f in r.findings if not f.text.startswith("[external]")),
                       key=lambda f: -f.weight)
@@ -237,7 +247,7 @@ def about_embed(bot_user: discord.abc.User | None, repo: str, scanner_version: s
                  value="Mods get a decoy session token - the real one only goes to Mojang's login", inline=False)
     em.add_field(name=f"{e('network')} Network guard",
                  value="Blocks webhooks, Telegram bots, paste & upload sites; detects token leaks", inline=False)
-    em.add_field(name="This bot", value=f"Scanner **{scanner_version or '?'}** · rules **v{rules}** · sandbox "
+    em.add_field(name=f"{e('server')} This bot", value=f"Scanner **{scanner_version or '?'}** · rules **v{rules}** · sandbox "
                                          f"**{'on' if sandbox else 'off'}**", inline=False)
     return _footer(em, bot_user, f"github.com/{repo}")
 
@@ -249,12 +259,16 @@ def help_embed(bot_user: discord.abc.User | None, sandbox: bool) -> discord.Embe
     if sandbox:
         em.add_field(name=f"{e('sandbox')} `/sandbox`",
                      value="Run a jar in the isolated, offline Minecraft sandbox and see what it does", inline=False)
+    em.add_field(name=f"{e('link')} `/scan-url`", value="Check a jar behind a download link without downloading it",
+                 inline=False)
     em.add_field(name=f"{e('hash')} `/hash`", value="Look up a SHA-256 or SHA-1 on the blocklist", inline=False)
     em.add_field(name=f"{e('report')} `/report`", value="Report a rat - moderators review it", inline=False)
     em.add_field(name=f"{e('help')} `/hacked`", value="Step-by-step guide if you ran a rat", inline=False)
-    em.add_field(name=f"{e('logo')} `/about` · `/download` · `/stats`", value="Info, official download, statistics",
-                 inline=False)
-    return _footer(em, bot_user, "Tip: just drop a .jar into #scan-a-mod")
+    em.add_field(name=f"{e('ticket')} Private help", value="Button in #i-got-ratted opens a private thread with the "
+                                                          "moderators", inline=False)
+    em.add_field(name=f"{e('logo')} `/about` · `/download` · `/stats` · `/status`",
+                 value="Info, official download, statistics, is everything working", inline=False)
+    return _footer(em, bot_user, "Tip: just drop a .jar or a download link into #scan-a-mod")
 
 
 HACKED_STEPS = [
@@ -278,7 +292,25 @@ def hacked_embed(bot_user: discord.abc.User | None) -> discord.Embed:
                                    "codes - staff will never ask for them.")
     for i, (title, text) in enumerate(HACKED_STEPS, 1):
         em.add_field(name=f"{i}. {title}", value=text, inline=False)
+    em.add_field(name=f"{e('ticket')} Need help?", value="Press **Get private help** below - only you and the moderators "
+                                                      "will see the thread.", inline=False)
     return _footer(em, bot_user, "Stay calm - acting fast makes stolen tokens useless")
+
+
+def ticket_embed(user: discord.abc.User, done: set[int]) -> discord.Embed:
+    em = discord.Embed(colour=RED, title=f"{e('ticket')}  Private help for {user.display_name}",
+                       description="Only you and the moderators can see this thread.\n\n"
+                                   "Work through the steps and tick them off with the buttons below. Tell us which "
+                                   "mod you ran and where you got it - **never** send passwords, tokens or codes.")
+    for i, (title, text) in enumerate(HACKED_STEPS):
+        mark = e("check") if i in done else e("uncheck")
+        em.add_field(name=f"{mark}  {i + 1}. {title}", value=text, inline=False)
+    em.set_footer(text=f"{len(done)}/{len(HACKED_STEPS)} steps done")
+    return em
+
+
+def done_steps(embed: discord.Embed) -> set[int]:
+    return {i for i, f in enumerate(embed.fields) if f.name.startswith(e("check"))}
 
 
 def stats_embed(stats: dict[str, int], bot_user: discord.abc.User | None) -> discord.Embed:
@@ -289,17 +321,18 @@ def stats_embed(stats: dict[str, int], bot_user: discord.abc.User | None) -> dis
     em.add_field(name=f"{e('sandbox')} Sandbox runs", value=f"**{stats.get('sandbox', 0):,}**", inline=True)
     em.add_field(name=f"{e('report')} Reports", value=f"**{stats.get('reports', 0):,}**", inline=True)
     em.add_field(name=f"{e('token')} Leaks stopped", value=f"**{stats.get('leaks', 0):,}**", inline=True)
+    em.add_field(name=f"{e('ticket')} Help threads", value=f"**{stats.get('tickets', 0):,}**", inline=True)
     return _footer(em, bot_user, "Counted by this bot")
 
 
 def download_embed(bot_user: discord.abc.User | None, repo: str, version: str) -> discord.Embed:
-    em = discord.Embed(colour=BRAND, title=f"{e('logo')}  Download AntiRat",
+    em = discord.Embed(colour=BRAND, title=f"{e('download')}  Download AntiRat",
                        description=f"Latest version: **{version or 'see GitHub'}**\n\n"
                                    f"Only download from the official GitHub releases. Each release has a "
                                    f"`.sha256` file and a GitHub build attestation - AntiRat itself warns you if "
                                    f"your copy was modified.")
-    em.add_field(name="Mod", value="Put the jar into your `mods` folder (Fabric, MC 26.3).", inline=True)
-    em.add_field(name="Scanner", value="Double-click the same jar to scan all launchers.", inline=True)
+    em.add_field(name=f"{e('jar')} Mod", value="Put the jar into your `mods` folder (Fabric, MC 26.3).", inline=True)
+    em.add_field(name=f"{e('scan')} Scanner", value="Double-click the same jar to scan all launchers.", inline=True)
     return _footer(em, bot_user, f"github.com/{repo}/releases")
 
 
@@ -355,7 +388,7 @@ def verify_embed() -> discord.Embed:
 
 
 def roles_embed() -> discord.Embed:
-    em = discord.Embed(colour=BLUE, title="🎭  Notification roles",
+    em = discord.Embed(colour=BLUE, title=f"{e('bell')}  Notification roles",
                        description="Toggle the pings you want. Press again to remove.")
     em.add_field(name=f"{e('update')} Release Pings", value="New AntiRat versions", inline=True)
     em.add_field(name=f"{e('rat')} Rule Update Pings", value="New rats on the blocklist", inline=True)
@@ -372,10 +405,13 @@ def faq_embed() -> discord.Embed:
 def scan_info_embed(sandbox: bool, max_mb: int) -> discord.Embed:
     em = discord.Embed(colour=BLUE, title=f"{e('scan')}  How to scan a mod",
                        description=f"Drop a `.jar` (max {max_mb} MB) into this channel or use `/scan`.")
+    em.add_field(name=f"{e('link')} Links work too", value="Post a download link (Discord, GitHub, Modrinth, CurseForge, "
+                                                          "Dropbox) or use `/scan-url` - the bot fetches and checks the "
+                                                          "jar so nobody has to download it.", inline=False)
     em.add_field(name="What is checked", value=f"{e('token')} token theft · {e('webhook')} webhooks & bots · "
                                                f"{e('file')} browser/Discord data · {e('process')} hidden programs · "
                                                f"{e('lock')} obfuscation · {e('verified')} Modrinth · "
-                                               f"{e('rat')} blocklist", inline=False)
+                                               f"{e('rat')} blocklist · {e('radar')} VirusTotal", inline=False)
     if sandbox:
         em.add_field(name=f"{e('sandbox')} Sandbox", value="Suspicious jars are also started in an isolated, offline "
                                                           "Minecraft instance with a decoy token.", inline=False)

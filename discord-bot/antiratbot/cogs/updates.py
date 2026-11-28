@@ -8,6 +8,7 @@ import discord
 from discord.ext import commands, tasks
 
 from .. import embeds
+from ..theme import e
 
 if TYPE_CHECKING:
     from ..bot import AntiRatBot
@@ -95,7 +96,7 @@ class Updates(commands.Cog):
                 continue
             role = self.bot.role(guild, role_key)
             try:
-                msg = await ch.send(content=role.mention if role else None, embed=embed,
+                msg = await ch.send(content=f"{e('bell')} {role.mention}" if role else None, embed=embed,
                                     allowed_mentions=discord.AllowedMentions(roles=[role] if role else []))
                 if ch.is_news():
                     await msg.publish()

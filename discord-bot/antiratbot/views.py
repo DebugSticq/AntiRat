@@ -48,6 +48,57 @@ class RolesView(discord.ui.View):
         await bot_of(interaction).community_toggle_role(interaction, "rule_pings")
 
 
+class HelpTicketView(discord.ui.View):
+    """Panel button in #i-got-ratted: opens a private thread with the moderators."""
+
+    def __init__(self) -> None:
+        super().__init__(timeout=None)
+        self.open.emoji = partial("ticket")
+
+    @discord.ui.button(label="Get private help", style=discord.ButtonStyle.danger, custom_id="ar:ticket:open")
+    async def open(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        await bot_of(interaction).get_cog("Community").open_ticket(interaction)  # type: ignore[union-attr]
+
+
+class ChecklistButton(discord.ui.DynamicItem[discord.ui.Button], template=r"ar:chk:(?P<step>[0-9])"):
+    def __init__(self, step: int) -> None:
+        super().__init__(discord.ui.Button(label=f"Step {step + 1}", style=discord.ButtonStyle.secondary,
+                                           custom_id=f"ar:chk:{step}", emoji=partial("uncheck")))
+        self.step = step
+
+    @classmethod
+    async def from_custom_id(cls, interaction: discord.Interaction, item: discord.ui.Button, match: re.Match[str]):
+        return cls(int(match["step"]))
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        await bot_of(interaction).get_cog("Community").toggle_step(interaction, self.step)  # type: ignore[union-attr]
+
+
+class CloseTicketButton(discord.ui.DynamicItem[discord.ui.Button], template=r"ar:ticket:close"):
+    def __init__(self) -> None:
+        super().__init__(discord.ui.Button(label="Close", style=discord.ButtonStyle.secondary,
+                                           custom_id="ar:ticket:close", emoji=partial("lock")))
+
+    @classmethod
+    async def from_custom_id(cls, interaction: discord.Interaction, item: discord.ui.Button, match: re.Match[str]):
+        return cls()
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        await bot_of(interaction).get_cog("Community").close_ticket(interaction)  # type: ignore[union-attr]
+
+
+def checklist_view(steps: int, done: set[int] | None = None) -> discord.ui.View:
+    v = discord.ui.View(timeout=None)
+    for i in range(steps):
+        b = ChecklistButton(i)
+        if done and i in done:
+            b.item.emoji = partial("check")
+            b.item.style = discord.ButtonStyle.success
+        v.add_item(b)
+    v.add_item(CloseTicketButton())
+    return v
+
+
 # -------------------------------------------------------------------------------------- scan result
 
 class SandboxButton(discord.ui.DynamicItem[discord.ui.Button], template=r"ar:sbx:(?P<sha>[0-9a-f]{64})"):

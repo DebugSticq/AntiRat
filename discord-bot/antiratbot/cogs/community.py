@@ -6,7 +6,10 @@ from typing import TYPE_CHECKING
 import discord
 from discord.ext import commands
 
-from ..theme import GREEN, e
+from .. import embeds
+from ..embeds import HACKED_STEPS
+from ..theme import GREEN, RED, e
+from ..views import checklist_view
 
 if TYPE_CHECKING:
     from ..bot import AntiRatBot
@@ -63,6 +66,79 @@ class Community(commands.Cog):
         except discord.HTTPException:
             text = f"{e('warn')} I couldn't change your roles - my role must be above **{role.name}**."
         await interaction.response.send_message(text, ephemeral=True)
+
+    # ------------------------------------------------------------------------------- help tickets
+    async def open_ticket(self, interaction: discord.Interaction) -> None:
+        guild, user = interaction.guild, interaction.user
+        channel = self.bot.channel(guild, "ratted") if guild else None
+        if not isinstance(channel, discord.TextChannel) or not isinstance(user, discord.Member):
+            await interaction.response.send_message("Help threads are not set up yet (`/setup`).", ephemeral=True)
+            return
+        old_id = self.bot.store.get("tickets", str(guild.id), str(user.id))
+        old = guild.get_thread(old_id) if old_id else None
+        if old is not None and not old.archived:
+            await interaction.response.send_message(f"{e('ticket')} You already have an open help thread: {old.mention}",
+                                                    ephemeral=True)
+            return
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        try:
+            thread = await channel.create_thread(name=f"help · {user.display_name}"[:90],
+                                                 type=discord.ChannelType.private_thread, invitable=False,
+                                                 auto_archive_duration=4320, reason="AntiRat help ticket")
+            await thread.add_user(user)
+        except discord.HTTPException as ex:
+            await interaction.followup.send(f"{e('warn')} Could not open a private thread: {ex.text}", ephemeral=True)
+            return
+        mod = self.bot.role(guild, "moderator")
+        await thread.send(content=f"{user.mention}" + (f" {mod.mention}" if mod else ""),
+                          embed=embeds.ticket_embed(user, set()), view=checklist_view(len(HACKED_STEPS)),
+                          allowed_mentions=discord.AllowedMentions(users=True, roles=[mod] if mod else []))
+        self.bot.store.set("tickets", str(guild.id), str(user.id), value=thread.id)
+        self.bot.store.incr("stats", "tickets")
+        await interaction.followup.send(f"{e('ticket')} Your private help thread: {thread.mention}", ephemeral=True)
+        await self.bot.log_to(guild, "modlog", embeds.log_embed(f"{e('ticket')} Help thread opened",
+                                                                 f"{user.mention} → {thread.mention}", RED))
+
+    def _may_use(self, interaction: discord.Interaction) -> bool:
+        thread = interaction.channel
+        if self.bot.is_staff(interaction.user):
+            return True
+        owner = self.bot.store.get("tickets", str(interaction.guild_id), str(interaction.user.id))
+        return isinstance(thread, discord.Thread) and owner == thread.id
+
+    async def toggle_step(self, interaction: discord.Interaction, step: int) -> None:
+        msg = interaction.message
+        if msg is None or not msg.embeds or not self._may_use(interaction):
+            await interaction.response.send_message("Only the person who opened this thread (or staff) can tick steps.",
+                                                    ephemeral=True)
+            return
+        done = embeds.done_steps(msg.embeds[0])
+        done ^= {step}
+        title = msg.embeds[0].title or ""
+        name = title.split(" for ", 1)[-1] if " for " in title else interaction.user.display_name
+        em = embeds.ticket_embed(interaction.user, done)
+        em.title = title or em.title
+        if len(done) == len(HACKED_STEPS):
+            em.colour = GREEN
+            em.set_footer(text=f"All {len(done)} steps done - well done, {name}!")
+        await interaction.response.edit_message(embed=em, view=checklist_view(len(HACKED_STEPS), done))
+
+    async def close_ticket(self, interaction: discord.Interaction) -> None:
+        thread = interaction.channel
+        if not isinstance(thread, discord.Thread) or not self._may_use(interaction):
+            await interaction.response.send_message("Only the person who opened this thread (or staff) can close it.",
+                                                    ephemeral=True)
+            return
+        await interaction.response.send_message(f"{e('lock')} Closed by {interaction.user.mention}. "
+                                                f"Stay safe - and `/report` the mod if you haven't yet.")
+        tickets = self.bot.store.get("tickets", str(interaction.guild_id), default={}) or {}
+        for uid, tid in list(tickets.items()):
+            if tid == thread.id:
+                self.bot.store.set("tickets", str(interaction.guild_id), uid, value=None)
+        try:
+            await thread.edit(archived=True, locked=True)
+        except discord.HTTPException:
+            pass
 
 
 async def setup(bot: "AntiRatBot") -> None:
