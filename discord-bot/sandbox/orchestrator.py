@@ -72,6 +72,9 @@ def preflight(runtime: str) -> tuple[bool, str]:
         if _docker("image", "inspect", image, check=False, timeout=20).returncode != 0:
             return False, f"image {image} missing - build it with sandbox/build.sh"
     note = "gVisor" if runtime == "runsc" else f"runtime {runtime} (gVisor recommended)"
+    versions = available_versions()
+    if versions:
+        note += ", Minecraft " + ", ".join(versions)
     return True, note
 
 
@@ -147,6 +150,78 @@ MAX_DEPS = 8
 MAX_DEP_BYTES = 40 * 1024 * 1024
 
 
+RUNNER_REPO = RUNNER_IMAGE.split(":")[0]
+
+
+def _vtuple(v: str) -> tuple:
+    out = []
+    for part in re.split(r"[.+-]", v):
+        if part.isdigit():
+            out.append(int(part))
+        else:
+            break
+    return tuple(out)
+
+
+def _cmp(a: str, b: str) -> int:
+    ta, tb = _vtuple(a), _vtuple(b)
+    n = max(len(ta), len(tb))
+    ta, tb = ta + (0,) * (n - len(ta)), tb + (0,) * (n - len(tb))
+    return (ta > tb) - (ta < tb)
+
+
+def _single(pred: str, v: str) -> bool:
+    pred = pred.strip()
+    if pred in ("", "*"):
+        return True
+    m = re.match(r"^(>=|<=|>|<|=|~|\^)?\s*(.+)$", pred)
+    op, ref = m.group(1) or "=", m.group(2).strip()
+    if "x" in ref.lower().split(".") or ref.endswith(".*"):
+        prefix = [p for p in re.split(r"\.", ref) if p.lower() not in ("x", "*")]
+        return list(map(str, _vtuple(v)))[:len(prefix)] == prefix
+    c = _cmp(v, ref)
+    rt = _vtuple(ref)
+    return {"=": c == 0 or (len(rt) < len(_vtuple(v)) and _vtuple(v)[:len(rt)] == rt and op == "="),
+            ">=": c >= 0, "<=": c <= 0, ">": c > 0, "<": c < 0,
+            "~": c >= 0 and _vtuple(v)[:2] == rt[:2], "^": c >= 0 and _vtuple(v)[:1] == rt[:1]}[op]
+
+
+def version_matches(dep, v: str) -> bool:
+    """Fabric 'depends' value: string (space = AND) or list of strings (OR)."""
+    if dep is None:
+        return True
+    alts = dep if isinstance(dep, list) else [dep]
+    return any(all(_single(p, v) for p in str(a).split()) for a in alts)
+
+
+def available_versions() -> list[str]:
+    try:
+        tags = _docker("image", "ls", RUNNER_REPO, "--format", "{{.Tag}}", timeout=20).stdout.split()
+    except Exception:
+        return []
+    return sorted({t for t in tags if re.match(r"^\d+(\.\d+)+$", t)}, key=_vtuple, reverse=True)
+
+
+def mod_minecraft_dep(jar: Path):
+    try:
+        with zipfile.ZipFile(jar) as z:
+            meta = json.loads(z.read("fabric.mod.json").decode("utf-8", "replace"))
+        return (meta.get("depends") or {}).get("minecraft")
+    except Exception:
+        return None
+
+
+def choose_image(jar: Path) -> tuple[str, str, bool]:
+    """(image, minecraft version, matches). Picks the newest sandbox image the mod declares support for."""
+    versions = available_versions()
+    dep = mod_minecraft_dep(jar)
+    for v in versions:
+        if version_matches(dep, v):
+            return f"{RUNNER_REPO}:{v}", v, True
+    default = image_mc_version()
+    return RUNNER_IMAGE, default, dep is None
+
+
 def image_mc_version() -> str:
     try:
         out = _docker("image", "inspect", "--format", "{{index .Config.Labels \"antirat.mc\"}}", RUNNER_IMAGE,
@@ -156,6 +231,14 @@ def image_mc_version() -> str:
     except Exception:
         pass
     return os.environ.get("SANDBOX_MC_VERSION", "26.3")
+
+
+def required_constraints(jar: Path) -> dict:
+    try:
+        with zipfile.ZipFile(jar) as z:
+            return json.loads(z.read("fabric.mod.json").decode("utf-8", "replace")).get("depends") or {}
+    except Exception:
+        return {}
 
 
 def required_mods(jar: Path) -> list[str]:
@@ -180,6 +263,7 @@ def fetch_dependencies(jar: Path, dest: Path, mc: str) -> tuple[list[Path], list
     """Downloads required mods from Modrinth (trusted source, SHA-512 verified) so the uploaded mod can load."""
     got, missing = [], []
     ua = {"User-Agent": "antirat-sandbox (github.com/DebugSticq/AntiRat)"}
+    constraints = required_constraints(jar)
     for dep in required_mods(jar):
         slug = ALIASES.get(dep, dep)
         try:
@@ -191,7 +275,11 @@ def fetch_dependencies(jar: Path, dest: Path, mc: str) -> tuple[list[Path], list
             if not versions:
                 missing.append(dep)
                 continue
-            f = next((x for x in versions[0]["files"] if x.get("primary")), versions[0]["files"][0])
+            # prefer a version that satisfies the mod's constraint (e.g. "1.3.2" or ">=1.3"), else the newest
+            want = constraints.get(dep)
+            chosen = next((v for v in versions if version_matches(want, re.sub(r"^[^0-9]*", "", v["version_number"]))),
+                          versions[0])
+            f = next((x for x in chosen["files"] if x.get("primary")), chosen["files"][0])
             if f.get("size", 0) > MAX_DEP_BYTES:
                 missing.append(dep)
                 continue
@@ -216,6 +304,16 @@ def run_sandbox(jar: Path, *, runtime: str = "runsc", seconds: int = 120, extra_
     display = re.sub(r"[^A-Za-z0-9._ +()-]", "_", os.path.basename(name or jar.name))[:100] or "mod.jar"
     if not display.lower().endswith(".jar"):
         display += ".jar"
+    image, mc, fits = choose_image(jar)
+    if not fits:
+        need = mod_minecraft_dep(jar)
+        have = ", ".join(available_versions()) or image_mc_version()
+        return {"file": display, "modName": display, "verdict": "failed", "seconds": 0, "minecraft": "",
+                "summary": f"Built for Minecraft {need} - the sandbox has {have}. Its code was not run.",
+                "token": {"read": False, "readBy": [], "sent": []}, "canariesSent": [], "http": [], "dns": [], "tcp": [],
+                "files": [], "processes": [], "drops": [], "dependencies": {"added": [], "missing": []},
+                "game": {"started": False, "reachedTitle": False, "crash": "", "crashDetails": [],
+                         "unsupportedVersion": str(need)}}
     run_id = uuid.uuid4().hex[:12]
     work = Path(tempfile.mkdtemp(prefix=PREFIX))
     os.chmod(work, 0o700)
@@ -228,7 +326,7 @@ def run_sandbox(jar: Path, *, runtime: str = "runsc", seconds: int = 120, extra_
         shutil.copy2(jar, mods / display)
         for m in extra_mods or []:
             shutil.copy2(m, mods / m.name)
-        deps_got, deps_missing = (fetch_dependencies(jar, mods, image_mc_version()) if fetch_deps else ([], []))
+        deps_got, deps_missing = (fetch_dependencies(jar, mods, mc) if fetch_deps else ([], []))
         for p in mods.iterdir():
             os.chmod(p, 0o444)
         os.chmod(mods, 0o555)
@@ -282,7 +380,7 @@ def run_sandbox(jar: Path, *, runtime: str = "runsc", seconds: int = 120, extra_
                 "--tmpfs", "/tmp:size=1g,exec,nosuid,mode=1777", "--tmpfs", "/home/player:size=256m,nosuid,uid=10001,gid=10001",
                 "--tmpfs", "/sb/game:size=1g,exec,nosuid,uid=10001,gid=10001",
                 "-v", f"{mods}:/sb/mods:ro", "-v", f"{work / 'ca-runner'}:/sb/ca:ro", "-v", f"{work / 'out'}:/sb/out:rw",
-                *env_args, RUNNER_IMAGE, "run")
+                *env_args, image, "run")
         try:
             _docker("wait", runner_name, timeout=seconds + 120)
         except subprocess.TimeoutExpired:
@@ -291,6 +389,7 @@ def run_sandbox(jar: Path, *, runtime: str = "runsc", seconds: int = 120, extra_
         time.sleep(1)  # let the sinkhole write its last lines
         report = build_report(jar, work, canaries, seconds, time.time() - started)
         report["file"] = display
+        report["minecraft"] = mc
         report["dependencies"] = {"added": [p.name[4:] for p in deps_got], "missing": deps_missing}
         return report
     finally:
@@ -488,9 +587,16 @@ def build_report(jar: Path, work: Path, canaries: dict[str, str], seconds: int, 
     elif reasons_sus:
         verdict, summary = "suspicious", "The mod " + "; ".join(reasons_sus) + "."
     elif not_loaded:
-        why = "; ".join(details[:3]) or crash
-        verdict, summary = "failed", ("Fabric could not load the mod (missing dependency or other Minecraft version), "
-                                      "so its code never ran: " + why[:400])
+        text = crash + " " + " ".join(details)
+        mc_need = re.search(r"depends minecraft @ \[([^\]]+)\]", text)
+        dep_need = sorted({d for d in re.findall(r"depends ([A-Za-z0-9_.-]+) @", text) if d != "minecraft"})
+        if mc_need:
+            why = f"it needs Minecraft {mc_need.group(1)}"
+        elif dep_need:
+            why = "it needs " + ", ".join(dep_need[:4]) + " in a version that could not be provided"
+        else:
+            why = "missing dependency or other Minecraft version"
+        verdict, summary = "failed", f"Fabric could not load the mod ({why}), so its code never ran."
     elif not started_ok or (not status.get("reachedTitle") and not reasons_sus and not token_reads):
         verdict, summary = "failed", "The game did not start properly, so the mod could not be observed." + (
             f" ({crash[:200]})" if crash else "")

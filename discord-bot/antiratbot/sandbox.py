@@ -92,6 +92,10 @@ class SandboxReport:
             game_line = "Did not start" + (f": {code(g.get('crash', '')[:200])}" if g.get("crash") else "")
         if g.get("crashDetails"):
             game_line = "Mod not loaded:\n" + "\n".join(code(x[:140]) for x in g["crashDetails"][:4])
+        if g.get("unsupportedVersion"):
+            game_line = f"Not started - the mod is built for Minecraft {code(g['unsupportedVersion'])}"
+        elif d.get("minecraft"):
+            game_line = f"Minecraft {d['minecraft']} · " + game_line
         game_line += dep_note
         return SandboxReport(
             file=d.get("file", "?"), mod_name=d.get("modName") or d.get("file", "?"), verdict=d.get("verdict", "failed"),
