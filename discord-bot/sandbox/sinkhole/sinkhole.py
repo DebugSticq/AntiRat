@@ -211,6 +211,14 @@ def fake_response(method: str, host: str, path: str, tag: str) -> tuple[int, str
             return 200, "application/json", json.dumps({"ip": FAKE_IP}).encode()
         return 200, "text/plain", FAKE_IP.encode()
     if tag == "mojang":
+        if host.startswith("discovery") and "minecraftservices.com" in host:
+            # authlib's own "offline" answer (DiscoveryResponse.offline()): the game behaves as if Mojang's services
+            # were down, exactly like without internet. An empty {} would crash the game (discovery == null).
+            empty = {"endpoints": {}}
+            return 200, "application/json", json.dumps({
+                "environment": "offline", "product": "minecraft",
+                "discovery": {"product": "offline", "authentication": empty, "session": empty, "player": empty,
+                              "profiles": empty, "telemetry": empty}}).encode()
         if "/minecraft/profile" in (path or ""):
             return 200, "application/json", json.dumps({"id": uuid.uuid4().hex, "name": "SandboxPlayer",
                                                         "skins": [], "capes": []}).encode()
