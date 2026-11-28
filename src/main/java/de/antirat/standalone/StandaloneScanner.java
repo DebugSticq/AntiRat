@@ -5,6 +5,8 @@ import de.antirat.Blocklist;
 import de.antirat.Hashes;
 import de.antirat.MiniJson;
 import de.antirat.ModrinthVerifier;
+import de.antirat.Reviewed;
+import de.antirat.RuleSet;
 import de.antirat.ScanEngine;
 
 import java.nio.charset.StandardCharsets;
@@ -53,6 +55,14 @@ public final class StandaloneScanner {
         public List<String> depends = new ArrayList<>();
         /** fabric, quilt, forge, neoforge or "" (unknown). */
         public String loader = "";
+        /** "modId version" if this exact file was reviewed by AntiRat, else null. */
+        public String reviewed;
+        /** Note of the review entry (who reviewed, when). */
+        public String reviewNote;
+
+        public boolean isReviewed() {
+            return reviewed != null;
+        }
 
         public boolean verified() {
             return "verified".equals(modrinth);
@@ -149,9 +159,18 @@ public final class StandaloneScanner {
             }
         }
         for (JarResult r : todo) {
-            if (Blocklist.matches(blocked, r.sha1, r.sha256)) {
+            boolean onBlocklist = Blocklist.matches(blocked, r.sha1, r.sha256);
+            if (onBlocklist) {
                 r.score += 100;
                 r.findings.add(0, "[external] KNOWN RAT: file hash is on the blocklist (+100)");
+            }
+            RuleSet.Trust review = onBlocklist ? null : Reviewed.lookup(r.sha256, blocked);
+            if (review != null) {
+                r.reviewed = (review.modId() + " " + review.version()).trim();
+                r.reviewNote = review.note();
+                r.findings.add(Reviewed.finding(review));
+                r.score = 0;
+                continue;
             }
             if (r.verified()) {
                 if (r.score > 0) r.findings.add("[external] published on Modrinth (" + r.modrinthVersion + ") - score halved");

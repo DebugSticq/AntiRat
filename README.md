@@ -3,11 +3,14 @@
 [![build](https://github.com/DebugSticq/AntiRat/actions/workflows/build.yml/badge.svg)](https://github.com/DebugSticq/AntiRat/actions/workflows/build.yml)
 [![release](https://img.shields.io/github/v/release/DebugSticq/AntiRat)](https://github.com/DebugSticq/AntiRat/releases/latest)
 [![modrinth](https://img.shields.io/modrinth/dt/fSLNJfa0?label=modrinth&logo=modrinth)](https://modrinth.com/mod/antirat-debugsticq)
+[![discord](https://img.shields.io/discord/1576128001370759288?label=discord&logo=discord&logoColor=white&color=5865F2)](https://discord.gg/ySzwkwPMbE)
 
 <img src="docs/icon-512.png" alt="AntiRat icon" width="96" align="right">
 
 **Download:** [Modrinth](https://modrinth.com/mod/antirat-debugsticq) · [GitHub releases](https://github.com/DebugSticq/AntiRat/releases/latest) ·
-**Report a mod:** [new issue](https://github.com/DebugSticq/AntiRat/issues/new?template=mod-report.md)
+**Report a mod:** [new issue](https://github.com/DebugSticq/AntiRat/issues/new?template=mod-report.md) ·
+**Request a review:** [new issue](https://github.com/DebugSticq/AntiRat/issues/new?template=verify-request.md) ·
+**Help & community:** [Discord](https://discord.gg/ySzwkwPMbE)
 
 **One jar, two uses:** put it in your `mods` folder (in-game protection) **or** double-click it /
 run `java -jar antirat-1.3.0.jar` to scan **all launchers and instances** on your PC without starting Minecraft.
@@ -54,6 +57,7 @@ At startup – as early as Fabric allows, before other mods are initialized – 
   Published files count half (✔ in the GUI); unknown files with findings get extra points.
 - **Hash blocklist:** 86 published hashes of known Minecraft rats (Stargazers, fractureiser, WeedHack, SilentNET, Myth Stealer, ...)
   with sources in [`docs/known-rats.md`](docs/known-rats.md), plus `blockedHashes` in the config. SHA-256 and SHA-1 are matched.
+- **Reviewed by AntiRat (★):** files the AntiRat team checked are on a signed allowlist – see below.
 - Results are cached per file hash and mods are scanned in parallel, so launches stay fast.
 - **AntiRat does not look like a rat itself:** all indicator strings live in `src/main/rules/rules.txt` and are
   XOR-encoded into `assets/antirat/rules.bin` at build time (Gradle task `encodeRules`). A unit test makes sure
@@ -73,6 +77,25 @@ Maintainer setup (once):
 `rules-update` workflow takes the SHA-256 from the report, adds it to `src/main/rules/rules.txt`, bumps the
 version, signs `rules/rules.bin` (if `RULES_SIGNING_KEY` is set) and comments on the issue. Manually:
 `--encode rules.txt rules/rules.bin` and `--sign rules/rules.bin keys/rules-private-key.txt`.
+
+### Reviewed by AntiRat (★)
+Heuristics produce false alarms, so the team can mark **exact files** as reviewed. Reviewed files show a ★
+(in-game in Trusted mods, green in the standalone scanner, a field in the Discord bot), score 0, their webhooks are
+locked and their mixins may read the token like Modrinth-verified mods.
+
+- **Exact files only:** an entry is a SHA-256 (`trust|<sha256>|<modid>|<version>|<note>` in the signed rules).
+  A rat can call itself "Skyblocker", but it can't have Skyblocker's hash. Every new version needs its own review.
+- **The blocklist always wins:** a hash on both lists is a rat, and `confirmed-rat` removes the review.
+- **Requesting a review:** "Request review" in-game (Trusted mods → Report) or in the scanner, `/verify-request`
+  on [Discord](https://discord.gg/ySzwkwPMbE), or the [review request](https://github.com/DebugSticq/AntiRat/issues/new?template=verify-request.md) template.
+  The Discord bot runs the static scan, the sandbox and VirusTotal before a reviewer decides.
+- **Approving:** a maintainer labels the issue `verified` → the `rules-update` workflow adds the file, signs the rules
+  and comments. If the request contains the SHA-1, the workflow downloads the file from Modrinth and proves that the
+  SHA-256 matches before it takes mod id and version from Modrinth. `revoke` removes a file again.
+- **Trusted developers:** Modrinth projects in `src/main/rules/trusted-developers.txt` are checked once a day; new
+  files with a clean static scan are reviewed automatically, flagged ones get an issue for a human. Remove a project
+  at once if its account changes hands.
+- "Reviewed" means *the AntiRat team looked at this file and found nothing* – not a guarantee.
 
 ### Is my AntiRat genuine?
 Rats are often spread as re-packed copies of popular mods – including security mods.
@@ -147,9 +170,12 @@ Everything is also written to `logs/antirat.log`.
 
 ## Discord bot
 
+Join us: **https://discord.gg/ySzwkwPMbE**
+
 [`discord-bot/`](discord-bot/) contains the community bot: `/scan` with this scanner, an isolated offline Minecraft
-sandbox for suspicious mods, `/hash`, `/report` (confirmed rats go to the blocklist), and `/setup`, which builds the
-whole server. Runs on Pelican; see its README.
+sandbox for suspicious mods, `/hash`, `/report` (confirmed rats go to the blocklist), `/verify-request` (reviews),
+and `/setup`, which builds the whole server. It can also be added to other servers (public mode). Runs on Pelican;
+see its README.
 
 The scanner jar has a machine-readable mode for tools like the bot:
 `java -jar antirat.jar --json [--no-modrinth] mod.jar` and `--json-blocklist`.

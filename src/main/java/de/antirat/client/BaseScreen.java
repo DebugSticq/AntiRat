@@ -61,6 +61,20 @@ abstract class BaseScreen extends Screen {
         return true;
     }
 
+    /** "Join our Discord" button (opens the invite in the browser, or copies it). Inactive if none is configured. */
+    protected Button discordButton(int x, int y, int w, String labelKey) {
+        String url = de.antirat.IssueReport.discordUrl();
+        Button b = button(x, y, w, "\u00a79" + de.antirat.Lang.t(labelKey), de.antirat.Lang.t("discord.tip"), btn -> {
+            if (ClientBridge.openUrl(url)) {
+                btn.setMessage(Component.literal("\u00a7a" + de.antirat.Lang.t("report.opened")));
+            } else if (ClientBridge.setClipboard(url)) {
+                btn.setMessage(Component.literal("\u00a7e" + de.antirat.Lang.t("report.linkCopied")));
+            }
+        });
+        b.active = !url.isEmpty();
+        return b;
+    }
+
     protected void rebuild() {
         clearWidgets();
         init();

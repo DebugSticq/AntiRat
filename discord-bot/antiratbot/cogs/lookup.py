@@ -21,7 +21,7 @@ class Lookup(commands.Cog):
     def __init__(self, bot: "AntiRatBot"):
         self.bot = bot
 
-    @app_commands.command(name="hash", description="Look up a SHA-256 or SHA-1 on the AntiRat blocklist")
+    @app_commands.command(name="hash", description="Look up a SHA-256 or SHA-1 on the blocklist and the reviewed list")
     @app_commands.describe(value="SHA-256 (64 hex characters) or SHA-1 (40)")
     async def hash_cmd(self, interaction: discord.Interaction, value: str) -> None:
         h = value.strip().lower()
@@ -36,8 +36,9 @@ class Lookup(commands.Cog):
             await interaction.followup.send(f"{e('warn')} Blocklist not available: {ex}")
             return
         note = bl.get(h)
+        trusted = (await self.bot.scanner.trusted()).get(h)
         await interaction.followup.send(embed=embeds.hash_embed(h, note, self.bot.scanner.blocklist_rules,
-                                                                self.bot.user))
+                                                                self.bot.user, trusted))
 
 
 async def setup(bot: "AntiRatBot") -> None:

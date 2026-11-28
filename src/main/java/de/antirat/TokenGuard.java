@@ -80,9 +80,11 @@ public final class TokenGuard {
      */
     private static boolean allowedException(AntiRatConfig cfg, CallerInspector.Culprit culprit) {
         if (!culprit.viaMixin() || !cfg.allowVerifiedMixinTokenReads) return false;
-        if (!AntiRat.isModrinthVerified(culprit.modId())) return false;
+        boolean reviewed = AntiRat.isReviewed(culprit.modId());
+        if (!reviewed && !AntiRat.isModrinthVerified(culprit.modId())) return false;
         if (ALLOWED_LOGGED.add(culprit.modId())) {
-            AntiRatLog.info("Allowed token read by a mixin of Modrinth-verified mod " + culprit.describe());
+            AntiRatLog.info("Allowed token read by a mixin of " + (reviewed ? "AntiRat-reviewed" : "Modrinth-verified")
+                    + " mod " + culprit.describe());
         }
         return true;
     }

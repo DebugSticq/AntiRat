@@ -25,7 +25,7 @@ public final class HelpScreen extends BaseScreen {
     protected void init() {
         int l = left();
         int y = 8;
-        int row = rowFor(STEPS.length + 3);
+        int row = rowFor(STEPS.length + 4);
         label(l, y, 310, "§6" + Lang.t("help.title"), Lang.t("help.tip"));
         y += row + 4;
         for (int i = 0; i < STEPS.length; i++) {
@@ -41,6 +41,7 @@ public final class HelpScreen extends BaseScreen {
             if (url == null) b.active = true; // keep hover tooltip
             y += row;
         }
+        discordButton(l, height - ROW * 2 - 6, 310, "discord.help");
         button(l, height - ROW - 4, 310, Lang.t("gui.done"), null, b -> close());
     }
 }

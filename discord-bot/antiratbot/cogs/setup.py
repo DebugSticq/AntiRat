@@ -33,6 +33,11 @@ class Setup(commands.Cog):
                         automod: bool = True) -> None:
         guild = interaction.guild
         assert guild is not None
+        if self.bot.cfg.public_mode and not self.bot.is_home(guild):
+            await interaction.response.send_message(
+                f"{e('lock')} `/setup` builds the AntiRat community server and only runs there. In your server the "
+                f"bot works without setup: drop a `.jar` or use `/scan`.", ephemeral=True)
+            return
         me = guild.me
         if not me.guild_permissions.administrator:
             await interaction.response.send_message(
@@ -198,11 +203,17 @@ class Setup(commands.Cog):
                           f"notifications *mentions only*")
         except discord.HTTPException as ex:
             warnings.append(f"Server settings: {ex.text}")
+        try:
+            # The server widget feeds the live member badge in the GitHub README (shields.io).
+            await guild.edit_widget(enabled=True, reason="AntiRat setup")
+            report.append(f"{e('safe')} Server widget enabled (live Discord badge in the README)")
+        except discord.HTTPException as ex:
+            warnings.append(f"Server widget: {ex.text}")
         if community:
             try:
                 await guild.edit(community=True, rules_channel=ch.get("rules"), public_updates_channel=ch.get("modlog"),
                                  description=layout.SERVER_DESCRIPTION, reason="AntiRat setup")
-                for key in ("announcements", "rule_updates"):
+                for key in ("announcements", "rule_updates", "verified"):
                     c = ch.get(key)
                     if isinstance(c, discord.TextChannel) and not c.is_news():
                         await c.edit(type=discord.ChannelType.news)
@@ -267,6 +278,8 @@ class Setup(commands.Cog):
             ("scan", "scan", embeds.scan_info_embed(self.bot.cfg.sandbox_enabled, self.bot.cfg.max_jar_mb), None, True),
             ("ratted", "ratted", embeds.hacked_embed(self.bot.user), HelpTicketView(), True),
             ("staff", "staff", embeds.staff_info_embed(), None, True),
+            ("verified", "verified", embeds.reviews_info_embed(repo), link_view(
+                ("Request on GitHub", f"https://github.com/{repo}/issues/new?template=verify-request.md", "star")), True),
         ]
         done = 0
         for key, chan_key, embed, view, pin in panels:

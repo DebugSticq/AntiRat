@@ -1,1 +1,5 @@
 blank_issues_enabled: true
+contact_links:
+  - name: AntiRat Discord
+    url: https://discord.gg/ySzwkwPMbE
+    about: Got ratted? Get help, scan mods with our bot and talk to the team.

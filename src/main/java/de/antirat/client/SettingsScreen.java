@@ -28,7 +28,7 @@ public final class SettingsScreen extends BaseScreen {
         AntiRatConfig cfg = AntiRat.config();
         int l = left();
         int r = l + 160;
-        int row = rowFor(12);
+        int row = rowFor(13);
         int y = 6;
 
         label(l, y, 310, "§6§lAntiRat§r - " + Lang.t("gui.tokenStatus") + ": " + statusColor(AntiRat.tokenProtectionStatus()),
@@ -106,16 +106,18 @@ public final class SettingsScreen extends BaseScreen {
         button(l + 208, y, 102, (newer != null || selfCheckBad() ? "§e" : "") + Lang.t("gui.selfcheck"), Lang.t("tip.selfcheck"),
                 b -> ClientBridge.setScreen(new SelfCheckScreen(this)));
         y += row;
-        button(l, y, 76, Lang.t("gui.rescan"), Lang.t("tip.rescan"), btn -> {
+        button(l, y, 102, Lang.t("gui.rescan"), Lang.t("tip.rescan"), btn -> {
             AntiRat.clearScanCache();
             btn.setMessage(Component.literal("§a✔"));
             btn.active = false;
         });
         int hooks = AntiRat.scanResults().stream().mapToInt(x -> x.webhooks().size()).sum();
-        button(l + 78, y, 76, (hooks > 0 ? "§c" : "") + Lang.t("gui.webhooks", hooks), Lang.t("tip.webhooks"),
+        button(l + 104, y, 102, (hooks > 0 ? "§c" : "") + Lang.t("gui.webhooks", hooks), Lang.t("tip.webhooks"),
                 btn -> ClientBridge.setScreen(new WebhooksScreen(this)));
-        button(l + 156, y, 76, Lang.t("gui.hosts"), Lang.t("tip.hosts"), btn -> ClientBridge.setScreen(new HostsScreen(this)));
-        button(l + 234, y, 76, Lang.t("gui.done"), null, btn -> close());
+        button(l + 208, y, 102, Lang.t("gui.hosts"), Lang.t("tip.hosts"), btn -> ClientBridge.setScreen(new HostsScreen(this)));
+        y += row;
+        discordButton(l, y, 150, "discord.join");
+        button(r, y, 150, Lang.t("gui.done"), null, btn -> close());
     }
 
     private void toggle(int x, int y, AntiRatConfig cfg, String key, BooleanSupplier get, Consumer<Boolean> set) {

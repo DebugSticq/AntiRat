@@ -51,6 +51,10 @@ final class JarScanner {
         String modrinth = "unknown";
         String modrinthProject;
         String modrinthVersion;
+        /** "modId version" if this exact file was reviewed by AntiRat (signed allowlist), else null */
+        String reviewed;
+        /** mod version from fabric.mod.json */
+        String version;
     }
 
     private JarScanner() {}
@@ -96,6 +100,7 @@ final class JarScanner {
                 }
                 r.modId = id;
                 r.name = mod.getMetadata().getName();
+                r.version = mod.getMetadata().getVersion().getFriendlyString();
                 r.file = jar != null ? jar.toString() : null;
                 if (hashes != null) {
                     r.sha1 = hashes[0];
@@ -152,9 +157,19 @@ final class JarScanner {
             if (!f.startsWith("[external] ")) findings.add(f);
         }
         int score = r.rawScore;
-        if (Blocklist.matches(blocked, r.sha1, r.sha256)) {
+        r.reviewed = null;
+        boolean onBlocklist = Blocklist.matches(blocked, r.sha1, r.sha256);
+        if (onBlocklist) {
             score += ScanRules.BLOCKLISTED.weight();
             findings.add(0, "[external] " + ScanRules.BLOCKLISTED.description() + " (+" + ScanRules.BLOCKLISTED.weight() + ")");
+        }
+        RuleSet.Trust review = onBlocklist ? null : Reviewed.lookup(r.sha256, blocked);
+        if (review != null) {
+            r.reviewed = (review.modId() + " " + review.version()).trim();
+            findings.add(Reviewed.finding(review));
+            r.score = 0;
+            r.findings = findings;
+            return;
         }
         if ("verified".equals(r.modrinth)) {
             int before = score;

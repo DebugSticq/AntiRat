@@ -35,6 +35,8 @@ def main() -> None:
         if not any(l.startswith("hash|") for l in lines):
             lines += ["", "# Jars confirmed as rats in mod reports (added by the rules-update workflow)."]
         lines += ["hash|%s|confirmed in issue #%d" % (h, issue) for h in new]
+        # A confirmed rat is never "reviewed" any more (the mod also ignores such entries)
+        lines = [l for l in lines if not (l.startswith("trust|") and l.split("|")[1].strip().lower() in new)]
         open(path, "w", encoding="utf-8").write("\n".join(lines) + "\n")
     print(len(new))
 

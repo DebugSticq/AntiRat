@@ -104,12 +104,13 @@ public final class TrustedModsScreen extends BaseScreen {
         String mark = trusted ? "§a[" + Lang.t("trusted.badge") + "] " : "§7[ ] ";
         String score = e.score() == 0 ? "§2" + Lang.t("trusted.clean")
                 : (e.score() >= threshold ? "§c" : "§e") + Lang.t("trusted.points", e.score());
-        String verified = e.verified() ? " §b✔" : "";
+        String verified = (e.result() != null && e.result().isReviewed() ? " §a★" : "") + (e.verified() ? " §b✔" : "");
         return mark + "§r" + e.name() + verified + "§r - " + score;
     }
 
     private static String tooltip(Entry e) {
         StringBuilder sb = new StringBuilder(e.name() + " (" + e.id() + ")");
+        if (e.result() != null && e.result().isReviewed()) sb.append("\n§a").append(Lang.t("trusted.reviewed", e.result().reviewed())).append("§r");
         sb.append("\n").append(e.verified() ? Lang.t("trusted.verified") : Lang.t("trusted.notVerified"));
         if (e.findings().isEmpty()) {
             sb.append("\n").append(Lang.t("trusted.noFindings"));

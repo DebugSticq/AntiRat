@@ -55,6 +55,9 @@ final class JsonOutput {
                     .append(",\"sha256\":").append(MiniJson.quote(r.sha256 == null ? "" : r.sha256))
                     .append(",\"modrinth\":").append(MiniJson.quote(r.modrinth))
                     .append(",\"modrinthVersion\":").append(MiniJson.quote(r.modrinthVersion == null ? "" : r.modrinthVersion))
+                    .append(",\"reviewed\":").append(r.isReviewed())
+                    .append(",\"reviewedAs\":").append(MiniJson.quote(r.reviewed == null ? "" : r.reviewed))
+                    .append(",\"reviewNote\":").append(MiniJson.quote(r.reviewNote == null ? "" : r.reviewNote))
                     .append(",\"error\":").append(MiniJson.quote(r.error == null ? "" : r.error))
                     .append(",\"webhooks\":").append(strings(new ArrayList<>(new TreeSet<>(r.webhooks))))
                     .append(",\"findings\":[");
@@ -80,6 +83,15 @@ final class JsonOutput {
             first = false;
             String note = rules.hashNotes.getOrDefault(h, "");
             sb.append("{\"hash\":").append(MiniJson.quote(h)).append(",\"note\":").append(MiniJson.quote(note)).append('}');
+        }
+        sb.append("],\"trusted\":[");
+        first = true;
+        for (String h : new TreeSet<>(rules.trusted.keySet())) {
+            RuleSet.Trust t = rules.trusted.get(h);
+            if (!first) sb.append(',');
+            first = false;
+            sb.append("{\"hash\":").append(MiniJson.quote(h)).append(",\"modId\":").append(MiniJson.quote(t.modId()))
+                    .append(",\"version\":").append(MiniJson.quote(t.version())).append(",\"note\":").append(MiniJson.quote(t.note())).append('}');
         }
         return sb.append("]}").toString();
     }

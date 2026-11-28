@@ -57,6 +57,7 @@ public final class AlertsScreen extends BaseScreen {
             rebuild();
         });
         next.active = page < pages - 1;
-        button(l, bottom - ROW, 310, Lang.t("gui.done"), null, b -> close());
+        button(l, bottom - ROW, 205, Lang.t("gui.done"), null, b -> close());
+        discordButton(l + 210, bottom - ROW, 100, "discord.short");
     }
 }

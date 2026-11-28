@@ -1,0 +1,11 @@
+# Trusted developers: Modrinth projects (slug or id) whose NEW files are reviewed automatically.
+# Once a day the rules-update workflow downloads new jars of these projects from Modrinth, scans them
+# with AntiRat (static scan, nothing is executed) and adds clean ones to the reviewed list.
+# Files that score as suspicious are NOT added - the workflow opens an issue for a human review instead.
+#
+# Only add projects whose developer you know and who agreed to it. Remove a project at once if its
+# Modrinth account changes owner or gets compromised (and revoke the affected files).
+#
+# Format: <modrinth-slug-or-id>|<note>
+# Example:
+# skyblocker|Skyblocker team, partner since 2026-11

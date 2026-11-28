@@ -9,8 +9,12 @@ layout with one command. Everything uses slash commands.
 | `/scan file` | Static scan of a jar (bytecode rules, data flow, obfuscation, hidden programs, Modrinth, blocklist) |
 | `/sandbox file` | Starts the jar in the isolated sandbox and reports what it tried to steal, run or send |
 | `/scan-url url` | Same check for a jar behind a download link - nobody has to download it |
-| `/hash value` | SHA-256 / SHA-1 lookup on the blocklist (family + source) |
+| `/hash value` | SHA-256 / SHA-1 lookup on the blocklist (family + source) and the reviewed list |
 | `/report [file]` | Rat report as a forum post; moderators confirm/reject with buttons |
+| `/verify-request file link` | Review request: the bot scans the file (static, sandbox, VirusTotal) and opens a forum post; reviewers approve with a button |
+| `/revoke sha256 reason [rat]` | Staff: remove a file from the reviewed list (optionally blocklist it) |
+| `/trusted-dev add\|remove\|list` | Maintainers: Modrinth projects whose new files are auto-reviewed every day |
+| `/invite` | Add the bot to another server (public mode) / join the AntiRat community |
 | `/hacked` | Step-by-step guide after running a rat |
 | `/about` `/download` `/stats` `/help` | Info, official download, statistics, command list |
 | `/status` | Is everything working (scanner, sandbox, GitHub, VirusTotal) |
@@ -26,7 +30,8 @@ Automatic features:
   working; the sandbox reconnects by itself
 * leaked tokens and webhook URLs are deleted with a DM explaining what to do, members verify with a button, ping
   roles are self-assignable, new AntiRat releases and blocklist updates are announced
-* 35 custom pixel-art emojis (application emojis, uploaded automatically; `assets/make_emojis.py` draws them)
+* new reviewed files are announced in #reviewed-mods as soon as the signed rules are live
+* 40 custom pixel-art emojis (application emojis, uploaded automatically; `assets/make_emojis.py` draws them)
 
 ## 1. Create the bot (Discord Developer Portal)
 
@@ -53,6 +58,33 @@ Automatic features:
    above the roles it created (Server Settings → Roles) and give yourself **Maintainer**.
 
 Everything the bot stores lives in `data/` (state, scanner, rule cache, uploads that are deleted after 2 h).
+
+## Reviews ("Reviewed by AntiRat ★")
+
+1. A member runs `/verify-request` with the jar and its official download page (or uses **Request review** in the
+   mod/scanner, which opens a GitHub issue instead).
+2. The bot scans the file, looks it up on VirusTotal, runs it in the sandbox and creates a post in
+   🌟・review-requests with **Approve**, **Approve + developer role** (if the requester says they are the
+   developer), **Reject** and **Needs info**.
+3. **Approve** (moderators/maintainers) creates a GitHub issue labelled `verified` (needs `GITHUB_TOKEN` with
+   *Issues: Read and write*). The `rules-update` workflow adds the SHA-256 to the signed reviewed list; if the file
+   is on Modrinth it proves the hash by downloading it. Within ~15 minutes the bot sees the new rules and announces
+   the file in ⭐・reviewed-mods. AntiRat installs pick it up on their next start.
+4. `/revoke` takes a review back (`rat:true` also blocklists the file). The blocklist always wins.
+5. `/trusted-dev add <modrinth-slug>` (needs *Contents: Read and write*) adds a project to
+   `src/main/rules/trusted-developers.txt`: once a day new Modrinth files with a clean static scan are reviewed
+   automatically, flagged ones get a GitHub issue for a human.
+
+Only approve after looking at the scan, the sandbox report and the official page. A review covers one exact file.
+
+## Public mode (other servers)
+
+Set `PUBLIC_MODE=true` (and enable **Public Bot** in the developer portal). Then:
+* `/invite` shows an "Add to your server" link; other servers need no setup - the bot answers every jar and jar link
+  there, removes dangerous files and shows an **AntiRat Discord** button under each result
+* commands are registered globally; `/setup`, `/revoke` and `/trusted-dev` only work in your server (`GUILD_ID`)
+* `/report` and `/verify-request` from other servers land in your server's forums
+* `/setup` turns on the server widget, which powers the live Discord badge in the GitHub README
 
 ## 3. Sandbox on the host (optional, recommended)
 

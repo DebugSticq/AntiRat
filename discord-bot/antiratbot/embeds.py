@@ -36,6 +36,9 @@ VERDICT = {
                    "you fully trust."),
     "low": (GREEN, "safe", "No rat detected", "A few harmless indicators, below the alarm threshold."),
     "clean": (GREEN, "safe", "Clean", "No rat indicators found."),
+    "reviewed": (GREEN, "reviewed", "Reviewed by AntiRat",
+                 "The AntiRat team reviewed **this exact file** and found nothing malicious. "
+                 "Heuristic findings are ignored for it."),
 }
 
 MODRINTH = {
@@ -72,6 +75,9 @@ def scan_embed(r: ScanResult, uploader: discord.abc.User | None, bot_user: disco
     if r.modrinth == "verified" and r.modrinth_version:
         mr_text += f"\n-# version {clip(r.modrinth_version, 40)}"
     em.add_field(name="Modrinth", value=f"{e(mr_icon)} {mr_text}", inline=True)
+    if r.reviewed and not r.blocklisted:
+        em.add_field(name="Review", value=f"{e('reviewed')} **{clip(r.reviewed_as or 'Reviewed', 60)}**"
+                     + (f"\n-# {clip(r.review_note, 120)}" if r.review_note else ""), inline=True)
     if r.blocklisted:
         em.add_field(name="Blocklist", value=f"{e('rat')} **Listed**\n-# {clip(r.blocklist_note, 150)}", inline=True)
     else:
@@ -93,7 +99,8 @@ def scan_embed(r: ScanResult, uploader: discord.abc.User | None, bot_user: disco
                       key=lambda f: -f.weight)
     if findings:
         lines = _finding_lines(findings, 1000)
-        em.add_field(name=f"Findings ({len(findings)})", value=lines, inline=False)
+        title = f"Findings ({len(findings)})" + (" - ignored, reviewed file" if r.verdict == "reviewed" else "")
+        em.add_field(name=title, value=lines, inline=False)
     if r.webhooks:
         em.add_field(name="Webhook targets", value="\n".join(code(mask_webhook(w)) for w in r.webhooks[:4])
                      + ("\n-# …and more" if len(r.webhooks) > 4 else ""), inline=False)
@@ -193,7 +200,18 @@ def sandbox_queued_embed(filename: str, position: int) -> discord.Embed:
 
 # --------------------------------------------------------------------------------------- lookups
 
-def hash_embed(query: str, note: str | None, rules: int, bot_user: discord.abc.User | None) -> discord.Embed:
+def hash_embed(query: str, note: str | None, rules: int, bot_user: discord.abc.User | None,
+               trusted: dict[str, str] | None = None) -> discord.Embed:
+    if note is None and trusted is not None:
+        em = discord.Embed(colour=GREEN, title=f"{e('reviewed')}  Reviewed by AntiRat",
+                           description=f"{code(query)}\nwas reviewed by the AntiRat team.")
+        em.add_field(name="Mod", value=f"**{clip(trusted.get('modId') or '?', 60)}** {clip(trusted.get('version', ''), 40)}",
+                     inline=True)
+        if trusted.get("note"):
+            em.add_field(name="Review", value=clip(trusted["note"], 300), inline=True)
+        em.add_field(name="Good to know", value="Only this exact file is reviewed. Another version or a re-upload has a "
+                                                "different hash.", inline=False)
+        return _footer(em, bot_user, f"Reviewed list · rules v{rules}")
     if note is not None:
         family, _, rest = note.partition(":")
         source = ""
@@ -233,6 +251,101 @@ def report_embed(data: dict[str, Any], author: discord.abc.User, scan: ScanResul
     return em
 
 
+# ----------------------------------------------------------------------------------------- reviews
+
+REVIEW_STATUS = {
+    "pending": (PURPLE, "queue", "Waiting for a reviewer"),
+    "approved": (GREEN, "reviewed", "Reviewed"),
+    "rejected": (RED, "danger", "Rejected"),
+    "info": (YELLOW, "warn", "More information needed"),
+}
+
+
+def review_request_embed(data: dict[str, Any], author: discord.abc.User, scan: ScanResult | None,
+                         origin: str = "") -> discord.Embed:
+    """The review request post. Its fields are read back when a reviewer decides - keep the names stable."""
+    em = discord.Embed(colour=PURPLE, title=f"{e('star')}  Review request: {clip(data['mod'], 80)}",
+                       description=clip(data.get("notes") or "*No notes.*", 1000))
+    em.add_field(name="Mod", value=f"{clip(data['mod'], 80)} (`{clip(data.get('mod_id') or '?', 60)}`)", inline=True)
+    em.add_field(name="Version", value=clip(data.get("version") or "?", 60), inline=True)
+    em.add_field(name="Developer", value="Yes (claimed)" if data.get("developer") else "No", inline=True)
+    em.add_field(name="Official page", value=clip(data.get("link") or "-", 300), inline=False)
+    em.add_field(name="SHA-256", value=code(data.get("sha256", "")), inline=False)
+    if data.get("sha1"):
+        em.add_field(name="SHA-1", value=code(data["sha1"]), inline=False)
+    if scan:
+        _, icon, title, _ = VERDICT[scan.verdict]
+        em.add_field(name="Static scan", value=f"{e(icon)} {title} · **{scan.score}** pts", inline=True)
+        em.add_field(name="Modrinth", value=MODRINTH.get(scan.modrinth, MODRINTH["unknown"])[1], inline=True)
+        vt = scan.extra.get("vt")
+        if vt is not None:
+            em.add_field(name="VirusTotal", value=(f"{vt.malicious + vt.suspicious}/{vt.total} engines" if vt.known
+                                                   else "unknown file"), inline=True)
+    _, icon, text = REVIEW_STATUS["pending"]
+    em.add_field(name="Status", value=f"{e(icon)} {text}", inline=False)
+    em.set_author(name=f"Requested by {author.display_name}" + (f" · from {origin}" if origin else ""),
+                  icon_url=author.display_avatar.url)
+    em.set_footer(text=f"requester:{author.id}")
+    em.timestamp = _now()
+    return em
+
+
+def reviewed_announce_embed(entry: dict[str, str], sha: str, bot_user: discord.abc.User | None) -> discord.Embed:
+    mod = entry.get("modId") or "?"
+    em = discord.Embed(colour=GREEN, title=f"{e('reviewed')}  {clip(mod, 60)} {clip(entry.get('version', ''), 40)}",
+                       description="This exact file was reviewed by the AntiRat team. AntiRat now shows it with a "
+                                   f"{e('star')} and no longer warns about it.")
+    em.add_field(name="SHA-256", value=code(sha), inline=False)
+    if entry.get("note"):
+        auto = "auto-reviewed" in entry["note"].lower()
+        em.add_field(name=f"{e('partner') if auto else e('check')} Review", value=clip(entry["note"], 300), inline=False)
+    return _footer(em, bot_user, "Reviewed ≠ guaranteed · only this exact file")
+
+
+def reviews_info_embed(github_repo: str) -> discord.Embed:
+    em = discord.Embed(colour=GREEN, title=f"{e('reviewed')}  Reviewed by AntiRat",
+                       description="Every file posted here was checked by the AntiRat team. Installs of AntiRat "
+                                   "download the signed list automatically and show these files with a "
+                                   f"{e('star')} - no more false alarms.")
+    em.add_field(name=f"{e('hash')} Exact files only", value="A review covers one SHA-256. A rat can copy a mod's "
+                                                            "name, but not its hash. Every version is reviewed on "
+                                                            "its own.", inline=False)
+    em.add_field(name=f"{e('star')} Request a review", value="`/verify-request` with the jar and the official download "
+                                                            "page - or **Request review** in AntiRat.", inline=False)
+    em.add_field(name=f"{e('partner')} Trusted developers", value="Developers with regular releases can become "
+                                                                "trusted developers: new Modrinth files with a clean "
+                                                                "scan are reviewed automatically.", inline=False)
+    em.add_field(name=f"{e('revoke')} Revoked", value="If a reviewed file turns out to be malicious, the review is "
+                                                     "revoked and the file goes on the blocklist - the blocklist "
+                                                     "always wins.", inline=False)
+    em.set_footer(text=f"github.com/{github_repo} · Reviewed ≠ guaranteed")
+    return em
+
+
+def invite_embed(bot_user: discord.abc.User | None, add_url: str | None, community: str) -> discord.Embed:
+    em = discord.Embed(colour=BRAND, title=f"{e('invite')}  AntiRat everywhere",
+                       description="Protect your own server: the bot scans every jar people post, removes known rats, "
+                                   "stops leaked tokens and webhooks, and runs suspicious mods in an isolated sandbox.")
+    if add_url:
+        em.add_field(name=f"{e('server')} Add the bot", value="Works without setup - drop a `.jar` or use `/scan`. "
+                                                             "Results show a link to the AntiRat community.",
+                     inline=False)
+    if community:
+        em.add_field(name=f"{e('chat')} AntiRat community", value="Help after a rat, review requests, release news.",
+                     inline=False)
+    return _footer(em, bot_user, "Free · open source")
+
+
+def trusted_devs_embed(projects: list[str], bot_user: discord.abc.User | None) -> discord.Embed:
+    em = discord.Embed(colour=PURPLE, title=f"{e('partner')}  Trusted developers",
+                       description="\n".join(f"{e('partner')} {clip(p, 120)}" for p in projects[:40])
+                       or "*None yet.* Add one with `/trusted-dev add`.")
+    em.add_field(name="How it works", value="Once a day, new Modrinth files of these projects are scanned. Clean files "
+                                            "are reviewed automatically, flagged ones get an issue for a human.",
+                 inline=False)
+    return _footer(em, bot_user, "src/main/rules/trusted-developers.txt")
+
+
 # ---------------------------------------------------------------------------------- info commands
 
 def about_embed(bot_user: discord.abc.User | None, repo: str, scanner_version: str, rules: int,
@@ -263,11 +376,14 @@ def help_embed(bot_user: discord.abc.User | None, sandbox: bool) -> discord.Embe
                  inline=False)
     em.add_field(name=f"{e('hash')} `/hash`", value="Look up a SHA-256 or SHA-1 on the blocklist", inline=False)
     em.add_field(name=f"{e('report')} `/report`", value="Report a rat - moderators review it", inline=False)
+    em.add_field(name=f"{e('star')} `/verify-request`", value="Ask the team to review a mod file (★ in AntiRat, "
+                                                             "no false alarms)", inline=False)
     em.add_field(name=f"{e('help')} `/hacked`", value="Step-by-step guide if you ran a rat", inline=False)
     em.add_field(name=f"{e('ticket')} Private help", value="Button in #i-got-ratted opens a private thread with the "
                                                           "moderators", inline=False)
-    em.add_field(name=f"{e('logo')} `/about` · `/download` · `/stats` · `/status`",
-                 value="Info, official download, statistics, is everything working", inline=False)
+    em.add_field(name=f"{e('logo')} `/about` · `/download` · `/stats` · `/status` · `/invite`",
+                 value="Info, official download, statistics, is everything working, add the bot / join us",
+                 inline=False)
     return _footer(em, bot_user, "Tip: just drop a .jar or a download link into #scan-a-mod")
 
 
@@ -346,13 +462,17 @@ def release_embed(rel: dict[str, Any], bot_user: discord.abc.User | None) -> dis
     return _footer(em, bot_user, "Verify: gh attestation verify <jar> --repo " + rel.get("html_url", "").split("/releases")[0].replace("https://github.com/", ""))
 
 
-def rules_update_embed(message: str, url: str, rules: int, added: int, bot_user: discord.abc.User | None) -> discord.Embed:
-    em = discord.Embed(colour=BLUE, title=f"{e('update')}  Blocklist updated", url=url,
+def rules_update_embed(message: str, url: str, rules: int, added: int, bot_user: discord.abc.User | None,
+                       reviewed: int = 0) -> discord.Embed:
+    em = discord.Embed(colour=BLUE, title=f"{e('update')}  {'Blocklist' if added or not reviewed else 'Rules'} updated",
+                       url=url,
                        description=f"{clip(message, 300)}\n\n"
                                    f"Every AntiRat install downloads the signed update on its next start.")
     em.add_field(name="Rules", value=f"v{rules}", inline=True)
     if added:
         em.add_field(name=f"{e('rat')} New hashes", value=str(added), inline=True)
+    if reviewed:
+        em.add_field(name=f"{e('reviewed')} Newly reviewed", value=str(reviewed), inline=True)
     return _footer(em, bot_user, "Signed with the AntiRat release key")
 
 
@@ -411,7 +531,8 @@ def scan_info_embed(sandbox: bool, max_mb: int) -> discord.Embed:
     em.add_field(name="What is checked", value=f"{e('token')} token theft · {e('webhook')} webhooks & bots · "
                                                f"{e('file')} browser/Discord data · {e('process')} hidden programs · "
                                                f"{e('lock')} obfuscation · {e('verified')} Modrinth · "
-                                               f"{e('rat')} blocklist · {e('radar')} VirusTotal", inline=False)
+                                               f"{e('rat')} blocklist · {e('radar')} VirusTotal · "
+                                               f"{e('reviewed')} reviewed files", inline=False)
     if sandbox:
         em.add_field(name=f"{e('sandbox')} Sandbox", value="Suspicious jars are also started in an isolated, offline "
                                                           "Minecraft instance with a decoy token.", inline=False)
@@ -426,6 +547,10 @@ def staff_info_embed() -> discord.Embed:
                                      "• **Confirm** creates a GitHub issue labelled `confirmed-rat` (if a GitHub "
                                      "token is configured) - the hash then goes on the signed blocklist.\n"
                                      "• Full sandbox reports land in the sandbox log.\n"
+                                     "• Review requests: **Approve** creates a GitHub issue labelled `verified` - the "
+                                     "file is added to the signed reviewed list and announced in #reviewed-mods. "
+                                     "Only approve after looking at the scan, the sandbox and the official page.\n"
+                                     "• `/revoke` removes a review, `/trusted-dev` manages auto-reviewed projects.\n"
                                      "• Never download reported jars on your own PC.")
 
 

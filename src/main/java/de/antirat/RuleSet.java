@@ -47,12 +47,17 @@ public final class RuleSet {
     public final List<String> hashes;
     /** Hash -> note from the rules file (family, file, source). */
     public final Map<String, String> hashNotes;
+    /** SHA-256 -> mod files reviewed by AntiRat ({@code trust|} entries). The blocklist always wins. */
+    public final Map<String, Trust> trusted;
     private final Map<String, String> consts;
+
+    /** One reviewed file: {@code trust|<sha256>|<modId>|<version>|<note>}. */
+    public record Trust(String sha256, String modId, String version, String note) {}
 
     private static volatile RuleSet active;
 
     private RuleSet(int version, String source, List<Rule> rules, List<String> webhookHosts, List<String> blocked,
-                    List<String> hashes, Map<String, String> hashNotes, Map<String, String> consts) {
+                    List<String> hashes, Map<String, String> hashNotes, Map<String, Trust> trusted, Map<String, String> consts) {
         this.version = version;
         this.source = source;
         this.rules = List.copyOf(rules);
@@ -60,6 +65,7 @@ public final class RuleSet {
         this.blocked = List.copyOf(blocked);
         this.hashes = List.copyOf(hashes);
         this.hashNotes = Map.copyOf(hashNotes);
+        this.trusted = Map.copyOf(trusted);
         this.consts = Map.copyOf(consts);
     }
 
@@ -107,6 +113,7 @@ public final class RuleSet {
         List<String> blocked = new ArrayList<>();
         List<String> hashes = new ArrayList<>();
         Map<String, String> hashNotes = new HashMap<>();
+        Map<String, Trust> trusted = new HashMap<>();
         Map<String, String> consts = new HashMap<>();
         int lineNo = 0;
         for (String raw : text.split("\r?\n")) {
@@ -127,6 +134,12 @@ public final class RuleSet {
                         hashes.add(h);
                         if (p.length > 2) hashNotes.put(h, String.join("|", java.util.Arrays.copyOfRange(p, 2, p.length)).trim());
                     }
+                    case "trust" -> {
+                        String h = p[1].trim().toLowerCase(Locale.ROOT);
+                        if (!h.matches("[0-9a-f]{64}")) throw new IllegalArgumentException("trust needs a SHA-256");
+                        trusted.put(h, new Trust(h, p.length > 2 ? p[2].trim() : "", p.length > 3 ? p[3].trim() : "",
+                                p.length > 4 ? String.join("|", java.util.Arrays.copyOfRange(p, 4, p.length)).trim() : ""));
+                    }
                     default -> AntiRatLog.warn("rules " + source + ":" + lineNo + ": unknown entry '" + p[0] + "'");
                 }
             } catch (RuntimeException e) {
@@ -134,7 +147,8 @@ public final class RuleSet {
             }
         }
         if (rules.isEmpty()) throw new IllegalArgumentException("rule set " + source + " contains no rules");
-        return new RuleSet(version, source, rules, hooks, blocked, hashes, hashNotes, consts);
+        for (String h : hashes) trusted.remove(h); // a file that is on the blocklist is never "reviewed"
+        return new RuleSet(version, source, rules, hooks, blocked, hashes, hashNotes, trusted, consts);
     }
 
     private static RuleSet loadBundled() {
@@ -143,7 +157,7 @@ public final class RuleSet {
             return parse(new String(decode(in.readAllBytes()), StandardCharsets.UTF_8), "bundled");
         } catch (Exception e) {
             AntiRatLog.warn("Could not load bundled rules: " + e);
-            return new RuleSet(0, "empty", List.of(), List.of(), List.of(), List.of(), Map.of(), Map.of());
+            return new RuleSet(0, "empty", List.of(), List.of(), List.of(), List.of(), Map.of(), Map.of(), Map.of());
         }
     }
 

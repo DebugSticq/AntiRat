@@ -67,6 +67,8 @@ final class ScannerWindow {
     private final JButton reportButton = new JButton(Lang.t("sa.report"));
     private final JButton vtButton = new JButton("VirusTotal");
     private final JButton exportButton = new JButton(Lang.t("sa.export"));
+    private final JButton reviewButton = new JButton(Lang.t("review.request"));
+    private final JButton discordButton = new JButton(Lang.t("discord.join"));
 
     private ScannerWindow(boolean modrinth) {
         this.modrinth = modrinth;
@@ -138,8 +140,20 @@ final class ScannerWindow {
             if (r != null && r.sha256 != null) browse("https://www.virustotal.com/gui/file/" + r.sha256);
         });
         exportButton.addActionListener(e -> export());
-        JPanel actions = new JPanel(new FlowLayout(FlowLayout.LEFT));
-        for (JButton b : new JButton[]{quarantineButton, webhookButton, reportButton, vtButton, exportButton}) actions.add(b);
+        reviewButton.setToolTipText(Lang.t("review.requestTip"));
+        reviewButton.addActionListener(e -> requestReview());
+        String discord = IssueReport.discordUrl();
+        discordButton.setToolTipText(Lang.t("discord.tip"));
+        discordButton.setForeground(new Color(88, 101, 242));
+        discordButton.setEnabled(!discord.isEmpty());
+        discordButton.addActionListener(e -> browse(discord));
+        JPanel actions = new JPanel(new BorderLayout());
+        JPanel leftActions = new JPanel(new FlowLayout(FlowLayout.LEFT));
+        for (JButton b : new JButton[]{quarantineButton, webhookButton, reportButton, reviewButton, vtButton, exportButton}) leftActions.add(b);
+        JPanel rightActions = new JPanel(new FlowLayout(FlowLayout.RIGHT));
+        rightActions.add(discordButton);
+        actions.add(leftActions, BorderLayout.CENTER);
+        actions.add(rightActions, BorderLayout.EAST);
 
         frame.add(top, BorderLayout.NORTH);
         frame.add(split, BorderLayout.CENTER);
@@ -246,6 +260,9 @@ final class ScannerWindow {
         sb.append(Lang.t("sa.file")).append(": ").append(r.file).append('\n');
         sb.append(Lang.t("sa.instance")).append(": ").append(r.location.launcher()).append(" / ").append(r.location.instance()).append('\n');
         sb.append("Modrinth: ").append(r.modrinth).append(r.verified() ? " (" + r.modrinthVersion + ")" : "").append('\n');
+        if (r.isReviewed()) {
+            sb.append("★ ").append(Lang.t("trusted.reviewed", r.reviewed)).append(r.reviewNote == null || r.reviewNote.isEmpty() ? "" : " - " + r.reviewNote).append('\n');
+        }
         sb.append("SHA-256: ").append(r.sha256).append('\n');
         if (r.disabled) sb.append(Lang.t("sa.disabled")).append('\n');
         sb.append('\n').append(Lang.t("sa.score", r.score)).append('\n');
@@ -266,9 +283,11 @@ final class ScannerWindow {
     private void updateButtons() {
         StandaloneScanner.JarResult r = current();
         quarantineButton.setEnabled(r != null && Files.exists(r.file));
-        webhookButton.setEnabled(r != null && !r.webhooks.isEmpty() && !r.verified());
-        webhookButton.setToolTipText(r != null && r.verified() ? Lang.t("webhooks.blockedVerified") : Lang.t("webhooks.tip"));
+        webhookButton.setEnabled(r != null && !r.webhooks.isEmpty() && !r.verified() && !r.isReviewed());
+        webhookButton.setToolTipText(r != null && r.isReviewed() ? Lang.t("webhooks.blockedReviewed")
+                : r != null && r.verified() ? Lang.t("webhooks.blockedVerified") : Lang.t("webhooks.tip"));
         reportButton.setEnabled(r != null);
+        reviewButton.setEnabled(r != null && r.sha256 != null && !r.isReviewed() && !IssueReport.issuesUrl().isEmpty());
         vtButton.setEnabled(r != null && r.sha256 != null);
         exportButton.setEnabled(!all.isEmpty());
     }
@@ -292,7 +311,7 @@ final class ScannerWindow {
 
     private void deactivateWebhook() {
         StandaloneScanner.JarResult r = current();
-        if (r == null || r.webhooks.isEmpty() || r.verified()) return;
+        if (r == null || r.webhooks.isEmpty() || r.verified() || r.isReviewed()) return;
         String url = r.webhooks.size() == 1 ? r.webhooks.get(0) : (String) JOptionPane.showInputDialog(frame, Lang.t("webhooks.title"),
                 "AntiRat", JOptionPane.QUESTION_MESSAGE, null, r.webhooks.toArray(), r.webhooks.get(0));
         if (url == null) return;
@@ -358,6 +377,18 @@ final class ScannerWindow {
         } catch (Exception e) {
             JOptionPane.showMessageDialog(frame, e.toString(), "AntiRat", JOptionPane.ERROR_MESSAGE);
         }
+    }
+
+    private void requestReview() {
+        StandaloneScanner.JarResult r = current();
+        if (r == null || r.sha256 == null) return;
+        IssueReport.ModInfo info = new IssueReport.ModInfo(r.modId, r.name, r.file.getFileName().toString(), r.sha256,
+                r.modrinth, r.score, r.findings, r.webhooks, r.sha1, r.version);
+        String url = IssueReport.reviewUrl(info);
+        if (url == null) return;
+        int c = JOptionPane.showConfirmDialog(frame, Lang.t("review.confirm", r.name), Lang.t("review.request"),
+                JOptionPane.OK_CANCEL_OPTION, JOptionPane.INFORMATION_MESSAGE);
+        if (c == JOptionPane.OK_OPTION) browse(url);
     }
 
     private void browse(String url) {
@@ -433,7 +464,7 @@ final class ScannerWindow {
             StandaloneScanner.JarResult r = shown.get(row);
             return switch (c) {
                 case 0 -> r.score;
-                case 1 -> r.name + (r.disabled ? " (disabled)" : "");
+                case 1 -> (r.isReviewed() ? "★ " : "") + r.name + (r.disabled ? " (disabled)" : "");
                 case 2 -> r.location.launcher() + " / " + r.location.instance();
                 case 3 -> r.verified() ? "✔ " + r.modrinthVersion : r.modrinth.equals("not_found") ? "✘" : "?";
                 default -> r.file.getFileName().toString();
@@ -446,8 +477,10 @@ final class ScannerWindow {
         public Component getTableCellRendererComponent(JTable t, Object v, boolean sel, boolean focus, int row, int col) {
             Component c = super.getTableCellRendererComponent(t, v, sel, focus, row, col);
             if (!sel && row < shown.size()) {
-                int s = shown.get(t.convertRowIndexToModel(row)).score;
-                c.setBackground(s >= StandaloneScanner.THRESHOLD ? new Color(255, 205, 205) : s > 0 ? new Color(255, 245, 200) : Color.WHITE);
+                StandaloneScanner.JarResult jr = shown.get(t.convertRowIndexToModel(row));
+                int s = jr.score;
+                c.setBackground(jr.isReviewed() ? new Color(215, 245, 220)
+                        : s >= StandaloneScanner.THRESHOLD ? new Color(255, 205, 205) : s > 0 ? new Color(255, 245, 200) : Color.WHITE);
             }
             return c;
         }

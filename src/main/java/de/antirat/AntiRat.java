@@ -30,9 +30,15 @@ public final class AntiRat {
 
     /** Public, immutable view of a scan result (for the screens and the report export). */
     public record ScanResult(String modId, String name, int score, List<String> findings,
-                             String file, String sha256, String modrinth, String modrinthVersion, List<String> webhooks) {
+                             String file, String sha256, String modrinth, String modrinthVersion, List<String> webhooks,
+                             String reviewed, String sha1, String version) {
         public boolean verified() {
             return "verified".equals(modrinth);
+        }
+
+        /** This exact file was reviewed by the AntiRat team. */
+        public boolean isReviewed() {
+            return reviewed != null;
         }
     }
 
@@ -41,7 +47,7 @@ public final class AntiRat {
         List<ScanResult> out = new ArrayList<>();
         for (JarScanner.Report r : lastReports) {
             out.add(new ScanResult(r.modId, r.name, r.score, List.copyOf(r.findings), r.file, r.sha256, r.modrinth,
-                    r.modrinthVersion, r.webhooks == null ? List.of() : List.copyOf(r.webhooks)));
+                    r.modrinthVersion, r.webhooks == null ? List.of() : List.copyOf(r.webhooks), r.reviewed, r.sha1, r.version));
         }
         return out;
     }
@@ -57,6 +63,14 @@ public final class AntiRat {
     public static boolean isModrinthVerified(String modId) {
         for (JarScanner.Report r : lastReports) {
             if (r.modId.equals(modId)) return "verified".equals(r.modrinth);
+        }
+        return false;
+    }
+
+    /** True if the jar of this mod was reviewed by the AntiRat team (signed allowlist). */
+    public static boolean isReviewed(String modId) {
+        for (JarScanner.Report r : lastReports) {
+            if (r.modId.equals(modId)) return r.reviewed != null;
         }
         return false;
     }

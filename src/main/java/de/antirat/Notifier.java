@@ -56,11 +56,18 @@ final class Notifier {
         if (!swingUsable()) return null;
         try {
             lookAndFeel();
-            String[] options = {
-                    Lang.t("dialog.quit"), Lang.t("dialog.quarantine"), Lang.t("dialog.once"), Lang.t("dialog.trust")
-            };
-            int r = JOptionPane.showOptionDialog(null, scroll(text, 700, 380), Lang.t("dialog.title"),
-                    JOptionPane.DEFAULT_OPTION, JOptionPane.WARNING_MESSAGE, null, options, options[0]);
+            String discord = IssueReport.discordUrl();
+            String[] options = discord.isEmpty()
+                    ? new String[]{Lang.t("dialog.quit"), Lang.t("dialog.quarantine"), Lang.t("dialog.once"), Lang.t("dialog.trust")}
+                    : new String[]{Lang.t("dialog.quit"), Lang.t("dialog.quarantine"), Lang.t("dialog.once"), Lang.t("dialog.trust"),
+                    Lang.t("discord.help")};
+            int r;
+            while (true) {
+                r = JOptionPane.showOptionDialog(null, scroll(text, 700, 380), Lang.t("dialog.title"),
+                        JOptionPane.DEFAULT_OPTION, JOptionPane.WARNING_MESSAGE, null, options, options[0]);
+                if (r != 4) break;
+                openInBrowser(discord); // the dialog stays open until a real choice is made
+            }
             return switch (r) {
                 case 1 -> Choice.QUARANTINE;
                 case 2 -> Choice.CONTINUE_ONCE;
@@ -70,6 +77,18 @@ final class Notifier {
         } catch (Throwable t) {
             AntiRatLog.warn("Could not show dialog: " + t);
             return null;
+        }
+    }
+
+    private static void openInBrowser(String url) {
+        try {
+            java.awt.Desktop.getDesktop().browse(java.net.URI.create(url));
+        } catch (Throwable t) {
+            try {
+                java.awt.Toolkit.getDefaultToolkit().getSystemClipboard().setContents(new java.awt.datatransfer.StringSelection(url), null);
+                JOptionPane.showMessageDialog(null, Lang.t("discord.copied", url));
+            } catch (Throwable ignored) {
+            }
         }
     }
 

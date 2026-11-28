@@ -261,5 +261,15 @@
   "self.updateShort": "AntiRat {0} está disponible (tienes {1}).",
   "opt.updates": "Buscar actualizaciones",
   "opt.updates.tip": "Una vez por inicio: compara este jar con la versión oficial y busca una versión más nueva.",
-  "sa.integrity": "Este escáner: {0}"
+  "sa.integrity": "Este escáner: {0}",
+  "discord.join": "Únete a nuestro Discord",
+  "discord.help": "Ayuda en nuestro Discord",
+  "discord.short": "Discord",
+  "discord.tip": "Abre el Discord de la comunidad AntiRat en el navegador:\nayuda tras un rat, revisión de mods, solicitudes de revisión.",
+  "discord.copied": "No se pudo abrir el navegador - la invitación se copió al portapapeles:\n{0}",
+  "review.request": "Solicitar revisión",
+  "review.requestTip": "Pide al equipo de AntiRat que revise este archivo exacto (abre una issue de GitHub rellenada).\nLos archivos revisados reciben una ★ y ninguna falsa alarma.",
+  "review.confirm": "¿Solicitar una revisión de AntiRat para {0}?\n\nSe abre una issue de GitHub rellenada en el navegador. Contiene el nombre del archivo, el SHA-256 y los hallazgos - nada personal.\nAñade la página de descarga oficial antes de enviarla.",
+  "trusted.reviewed": "Revisado por AntiRat: {0}",
+  "webhooks.blockedReviewed": "Bloqueado: este archivo exacto fue revisado por el equipo de AntiRat,\nasí que el webhook forma parte del mod revisado."
 }

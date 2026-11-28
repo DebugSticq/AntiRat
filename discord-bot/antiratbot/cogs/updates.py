@@ -63,6 +63,7 @@ class Updates(commands.Cog):
     async def _rules(self, session) -> None:
         try:
             before = len(await self.bot.scanner.blocklist())
+            trusted_before = set(await self.bot.scanner.trusted())
             changed = await self.bot.scanner.refresh_rules(session)
         except Exception as ex:
             log.warning("rules refresh failed: %s", ex)
@@ -70,6 +71,8 @@ class Updates(commands.Cog):
         if not changed:
             return
         after_list = await self.bot.scanner.blocklist()
+        trusted_after = await self.bot.scanner.trusted()
+        new_reviewed = [h for h in trusted_after if h not in trusted_before]
         repo = self.bot.cfg.github_repo
         message, url = "New signed rules were published.", f"https://github.com/{repo}/tree/main/rules"
         try:
@@ -86,15 +89,23 @@ class Updates(commands.Cog):
         self.bot.store.set("rules_seen", value=self.bot.scanner.blocklist_rules)
         if first:
             return
-        await self._announce("rule_updates", "rule_pings", embeds.rules_update_embed(
-            message, url, self.bot.scanner.blocklist_rules, max(0, len(after_list) - before), self.bot.user))
+        added = max(0, len(after_list) - before)
+        if added or not new_reviewed:
+            await self._announce("rule_updates", "rule_pings", embeds.rules_update_embed(
+                message, url, self.bot.scanner.blocklist_rules, added, self.bot.user, len(new_reviewed)))
+        # Newly reviewed files (manual approvals and trusted-developer auto-reviews) - only when they are live
+        for h in new_reviewed[:10]:
+            await self._announce("verified", "", embeds.reviewed_announce_embed(trusted_after[h], h, self.bot.user))
+        if len(new_reviewed) > 10:
+            await self._announce("verified", "", embeds.log_embed(
+                f"{e('reviewed')} …and {len(new_reviewed) - 10} more reviewed files", "Use `/hash` to look one up."))
 
     async def _announce(self, channel_key: str, role_key: str, embed: discord.Embed) -> None:
         for guild in self.bot.guilds:
             ch = self.bot.channel(guild, channel_key)
             if not isinstance(ch, discord.TextChannel):
                 continue
-            role = self.bot.role(guild, role_key)
+            role = self.bot.role(guild, role_key) if role_key else None
             try:
                 msg = await ch.send(content=f"{e('bell')} {role.mention}" if role else None, embed=embed,
                                     allowed_mentions=discord.AllowedMentions(roles=[role] if role else []))

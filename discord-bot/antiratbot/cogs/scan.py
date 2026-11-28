@@ -81,6 +81,16 @@ class Scan(commands.Cog):
     def store_name(self, sha: str, name: str) -> None:
         (self.bot.uploads / f"{sha}.name").write_text(os.path.basename(name)[:120], encoding="utf-8")
 
+    def answers_in(self, message: discord.Message) -> bool:
+        """Reply to every jar here? In the scan channel - or anywhere in servers without the AntiRat layout
+        (public mode), so the bot works there without /setup. Elsewhere it only steps in for dangerous files."""
+        if message.guild is None:
+            return False
+        scan_channel = self.bot.store.channel_id(message.guild.id, "scan")
+        if scan_channel:
+            return message.channel.id == scan_channel
+        return self.bot.cfg.public_mode and not self.bot.is_home(message.guild)
+
     def dangerous(self, r: ScanResult) -> bool:
         return r.blocklisted or r.score >= r.threshold * 2
 
@@ -106,7 +116,8 @@ class Scan(commands.Cog):
         note = f"{e('queue')} Queued automatically - the report follows below." if auto else ""
         msg = await interaction.followup.send(
             embed=embeds.scan_embed(result, interaction.user, self.bot.user, note),
-            view=scan_view(result.sha256, self.bot.sandbox.enabled and not auto), ephemeral=private, wait=True)
+            view=scan_view(result.sha256, self.bot.sandbox.enabled and not auto,
+                           community=self.bot.community_link(interaction.guild)), ephemeral=private, wait=True)
         if auto:
             await self.enqueue(path, result.name or file.filename, interaction.user, msg.channel, reply_to=msg)
         if self.dangerous(result) and interaction.guild:
@@ -209,7 +220,7 @@ class Scan(commands.Cog):
         jars = [a for a in message.attachments if is_jar(a)]
         if not jars:
             return
-        in_scan_channel = message.channel.id == self.bot.store.channel_id(message.guild.id, "scan")
+        in_scan_channel = self.answers_in(message)
         removed = False
         for att in jars[:3]:
             try:
@@ -235,7 +246,8 @@ class Scan(commands.Cog):
             auto = self.wants_sandbox(result)
             note = f"{e('queue')} Queued automatically - the report follows below." if auto else ""
             em = embeds.scan_embed(result, message.author, self.bot.user, note)
-            view = scan_view(result.sha256, self.bot.sandbox.enabled and not auto)
+            view = scan_view(result.sha256, self.bot.sandbox.enabled and not auto,
+                             community=self.bot.community_link(message.guild))
             if removed:
                 out = await message.channel.send(embeds=[embeds.removed_embed(result, message.author), em], view=view)
             else:

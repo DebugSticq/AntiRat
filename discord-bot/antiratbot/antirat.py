@@ -64,6 +64,8 @@ class Finding:
             return "file"
         if "network" in t or "http" in t or "url" in t or "paste" in t or "upload" in t:
             return "network"
+        if "reviewed by antirat" in t:
+            return "reviewed"
         if "modrinth" in t:
             return "verified"
         return "warn"
@@ -92,12 +94,17 @@ class ScanResult:
     rules: int = 0
     threshold: int = 10
     blocklist_note: str = ""
+    reviewed: bool = False
+    reviewed_as: str = ""
+    review_note: str = ""
     extra: dict[str, Any] = field(default_factory=dict)
 
     @property
     def verdict(self) -> str:
         if self.blocklisted:
             return "rat"
+        if self.reviewed:
+            return "reviewed"
         if self.score >= self.threshold:
             return "suspicious"
         if self.score > 0:
@@ -115,6 +122,7 @@ class AntiRatScanner:
         self.rules_cache.mkdir(parents=True, exist_ok=True)
         self._sem = asyncio.Semaphore(2)
         self._blocklist: dict[str, str] = {}
+        self._trusted: dict[str, dict[str, str]] = {}
         self._blocklist_time = 0.0
         self._blocklist_rules = 0
         self.java = shutil.which("java") or ""
@@ -284,7 +292,8 @@ class AntiRatScanner:
             error=r.get("error", ""), webhooks=list(r.get("webhooks", [])),
             findings=[Finding(f.get("text", ""), int(f.get("weight", 0))) for f in r.get("findings", [])],
             antirat_version=data.get("antirat", ""), rules=int(data.get("rules", 0)),
-            threshold=int(data.get("threshold", 10)))
+            threshold=int(data.get("threshold", 10)), reviewed=bool(r.get("reviewed")),
+            reviewed_as=r.get("reviewedAs", ""), review_note=r.get("reviewNote", ""))
         if res.blocklisted:
             bl = await self.blocklist()
             res.blocklist_note = bl.get(res.sha256, "") or bl.get(res.sha1, "")
@@ -294,9 +303,15 @@ class AntiRatScanner:
         if time.monotonic() - self._blocklist_time > 600 or not self._blocklist:
             data = await self._run("--json-blocklist", timeout=60)
             self._blocklist = {e["hash"]: e.get("note", "") for e in data.get("entries", [])}
+            self._trusted = {t["hash"]: t for t in data.get("trusted", [])}  # older scanner jars have none
             self._blocklist_rules = int(data.get("rules", 0))
             self._blocklist_time = time.monotonic()
         return self._blocklist
+
+    async def trusted(self) -> dict[str, dict[str, str]]:
+        """SHA-256 -> {modId, version, note} of files reviewed by the AntiRat team."""
+        await self.blocklist()
+        return self._trusted
 
     @property
     def blocklist_rules(self) -> int:

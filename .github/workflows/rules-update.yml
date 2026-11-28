@@ -1,12 +1,22 @@
 name: rules-update
 
-# When a maintainer labels a mod report "confirmed-rat", the SHA-256 from the report is added to the
-# blocklist in src/main/rules/rules.txt. If the secret RULES_SIGNING_KEY is set, a signed rules.bin is
-# published in rules/ as well, so installed copies of AntiRat pick it up without a new release.
-# "Run workflow" (Actions tab) signs and publishes the current rules.txt without adding anything.
+# Keeps the signed rules (blocklist + reviewed list) up to date. Only maintainers can add labels, so the
+# untrusted issue text can never change the rules by itself.
+#
+#   label "confirmed-rat" -> the SHA-256s of the issue go on the blocklist (and off the reviewed list)
+#   label "verified"      -> the SHA-256s of the issue are added to the reviewed list ("Reviewed by AntiRat")
+#   label "revoke"        -> the SHA-256s of the issue are removed from the reviewed list
+#   daily schedule        -> new Modrinth files of trusted developers (src/main/rules/trusted-developers.txt)
+#                            are scanned and added if clean; suspicious ones get an issue for a human review
+#   "Run workflow"        -> signs and publishes the current rules.txt (and runs the trusted-developer check)
+#
+# If the secret RULES_SIGNING_KEY is set, a signed rules.bin is published in rules/, so installed copies of
+# AntiRat pick up every change without a new release.
 on:
   issues:
     types: [labeled]
+  schedule:
+    - cron: "37 3 * * *"
   workflow_dispatch:
 
 permissions:
@@ -18,49 +28,62 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  add-hash:
-    if: github.event_name == 'workflow_dispatch' || github.event.label.name == 'confirmed-rat'
+  rules:
+    if: >-
+      github.event_name != 'issues' ||
+      github.event.label.name == 'confirmed-rat' || github.event.label.name == 'verified' || github.event.label.name == 'revoke'
     runs-on: ubuntu-latest
     env:
       RULES_SIGNING_KEY: ${{ secrets.RULES_SIGNING_KEY }}
+      ISSUE_BODY: ${{ github.event.issue.body }}
+      ISSUE_NUMBER: ${{ github.event.issue.number }}
+      LABEL: ${{ github.event.label.name }}
     steps:
       - uses: actions/checkout@v4
         with:
           ref: main
 
-      - name: Add reported hashes
-        id: add
-        if: github.event_name == 'issues'
-        env:
-          ISSUE_BODY: ${{ github.event.issue.body }}
-          ISSUE_NUMBER: ${{ github.event.issue.number }}
-        run: |
-          NEW=$(printf '%s' "$ISSUE_BODY" | python3 tools/add_reported_hashes.py src/main/rules/rules.txt "$ISSUE_NUMBER")
-          echo "new=$NEW" >> "$GITHUB_OUTPUT"
-
-      - name: Manual run - publish current rules
-        id: manual
-        if: github.event_name == 'workflow_dispatch'
-        run: |
-          if [ -z "$RULES_SIGNING_KEY" ]; then echo "::error::Secret RULES_SIGNING_KEY is not set"; exit 1; fi
-          echo "new=manual" >> "$GITHUB_OUTPUT"
-
       - name: Set up JDK 25
-        if: (steps.manual.outputs.new == 'manual' || (steps.add.outputs.new != '' && steps.add.outputs.new != '0')) && env.RULES_SIGNING_KEY != ''
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: 25
 
       - name: Set up Gradle
-        if: (steps.manual.outputs.new == 'manual' || (steps.add.outputs.new != '' && steps.add.outputs.new != '0')) && env.RULES_SIGNING_KEY != ''
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Encode and sign rules
-        if: (steps.manual.outputs.new == 'manual' || (steps.add.outputs.new != '' && steps.add.outputs.new != '0')) && env.RULES_SIGNING_KEY != ''
+      - name: Build the scanner
         run: |
           ./gradlew jar --stacktrace
-          JAR=$(ls build/libs/*.jar | grep -v -- '-sources.jar' | head -n1)
+          echo "JAR=$(ls build/libs/*.jar | grep -v -- '-sources.jar' | head -n1)" >> "$GITHUB_ENV"
+
+      - name: Update rules
+        id: update
+        run: |
+          RULES=src/main/rules/rules.txt
+          case "$GITHUB_EVENT_NAME/$LABEL" in
+            issues/confirmed-rat)
+              NEW=$(printf '%s' "$ISSUE_BODY" | python3 tools/add_reported_hashes.py "$RULES" "$ISSUE_NUMBER") ;;
+            issues/verified)
+              OUT=$(printf '%s' "$ISSUE_BODY" | python3 tools/review.py trust "$RULES" "$ISSUE_NUMBER")
+              echo "$OUT"; NEW=$(echo "$OUT" | tail -n1)
+              { echo "details<<EOF"; echo "$OUT" | head -n -1; echo "EOF"; } >> "$GITHUB_OUTPUT" ;;
+            issues/revoke)
+              NEW=$(printf '%s' "$ISSUE_BODY" | python3 tools/review.py revoke "$RULES" "$ISSUE_NUMBER") ;;
+            *)
+              OUT=$(python3 tools/review.py auto "$RULES" src/main/rules/trusted-developers.txt "$JAR" "$RUNNER_TEMP/auto")
+              echo "$OUT"; NEW=$(echo "$OUT" | tail -n1)
+              if [ -s "$RUNNER_TEMP/auto/flagged.md" ]; then echo "flagged=1" >> "$GITHUB_OUTPUT"; fi
+              if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+                if [ -z "$RULES_SIGNING_KEY" ]; then echo "::error::Secret RULES_SIGNING_KEY is not set"; exit 1; fi
+                NEW=manual
+              fi ;;
+          esac
+          echo "new=$NEW" >> "$GITHUB_OUTPUT"
+
+      - name: Encode and sign rules
+        if: steps.update.outputs.new != '' && steps.update.outputs.new != '0' && env.RULES_SIGNING_KEY != ''
+        run: |
           KEY="$RUNNER_TEMP/rules-key.txt"
           printf '%s\n' "$RULES_SIGNING_KEY" > "$KEY"
           mkdir -p rules
@@ -77,31 +100,71 @@ jobs:
           fi
 
       - name: Commit
-        if: steps.manual.outputs.new == 'manual' || (steps.add.outputs.new != '' && steps.add.outputs.new != '0')
-        env:
-          ISSUE_NUMBER: ${{ github.event.issue.number }}
+        if: steps.update.outputs.new != '' && steps.update.outputs.new != '0'
         run: |
           git config user.name "DebugSticq"
           git config user.email "168932024+DebugSticq@users.noreply.github.com"
           git add src/main/rules/rules.txt
+          if [ -f src/main/rules/auto-review-seen.txt ]; then git add src/main/rules/auto-review-seen.txt; fi
           if [ -f rules/rules.bin.sig ]; then git add rules/rules.bin rules/rules.bin.sig; fi
           if git diff --cached --quiet; then echo "Nothing changed."; exit 0; fi
-          if [ -n "$ISSUE_NUMBER" ]; then MSG="Blocklist: add jar(s) from #$ISSUE_NUMBER"; else MSG="Publish signed rules"; fi
+          case "$GITHUB_EVENT_NAME/$LABEL" in
+            issues/confirmed-rat) MSG="Blocklist: add jar(s) from #$ISSUE_NUMBER" ;;
+            issues/verified)      MSG="Reviewed: add file(s) from #$ISSUE_NUMBER" ;;
+            issues/revoke)        MSG="Reviewed: revoke file(s) from #$ISSUE_NUMBER" ;;
+            *)                    MSG="Rules: trusted developer releases" ;;
+          esac
           git commit -m "$MSG"
           git push origin HEAD:main
+
+      - name: Remember handled files
+        # also when nothing was added, so flagged files are not downloaded and reported again tomorrow
+        if: github.event_name != 'issues' && (steps.update.outputs.new == '0' || steps.update.outputs.new == '')
+        run: |
+          [ -f src/main/rules/auto-review-seen.txt ] || exit 0
+          git config user.name "DebugSticq"
+          git config user.email "168932024+DebugSticq@users.noreply.github.com"
+          git add src/main/rules/auto-review-seen.txt
+          if git diff --cached --quiet; then exit 0; fi
+          git commit -m "Rules: remember checked trusted developer files"
+          git push origin HEAD:main
+
+      - name: Open an issue for flagged files
+        if: steps.update.outputs.flagged == '1'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          {
+            echo "The daily trusted-developer check did **not** auto-review these new Modrinth files, because the"
+            echo "static scan flagged them. Please look at them (sandbox, VirusTotal) before labelling this issue"
+            echo "\`verified\` - or remove the project from \`trusted-developers.txt\` if it looks like a compromise."
+            echo
+            cat "$RUNNER_TEMP/auto/flagged.md"
+          } > "$RUNNER_TEMP/flagged-body.md"
+          gh issue create --repo "$GITHUB_REPOSITORY" --title "[review request] trusted developer files need a human review" \
+            --label verify-request --body-file "$RUNNER_TEMP/flagged-body.md" || \
+          gh issue create --repo "$GITHUB_REPOSITORY" --title "[review request] trusted developer files need a human review" \
+            --body-file "$RUNNER_TEMP/flagged-body.md"
 
       - name: Comment on the issue
         if: github.event_name == 'issues'
         env:
           GH_TOKEN: ${{ github.token }}
-          ISSUE_NUMBER: ${{ github.event.issue.number }}
-          NEW: ${{ steps.add.outputs.new }}
+          NEW: ${{ steps.update.outputs.new }}
+          DETAILS: ${{ steps.update.outputs.details }}
         run: |
-          if [ "$NEW" = "0" ]; then
-            MSG="No new SHA-256 found in this report (already on the blocklist, or the SHA-256 line is missing)."
-          elif [ -n "$RULES_SIGNING_KEY" ]; then
-            MSG="Added $NEW jar hash(es) to the blocklist. Installed copies of AntiRat download the signed update on their next start and treat the file as a rat from then on."
-          else
-            MSG="Added $NEW jar hash(es) to the blocklist. They ship with the next AntiRat release."
-          fi
+          if [ -n "$RULES_SIGNING_KEY" ]; then WHEN="Installed copies of AntiRat download the signed update on their next start."
+          else WHEN="It ships with the next AntiRat release."; fi
+          case "$LABEL" in
+            confirmed-rat)
+              if [ "$NEW" = "0" ]; then MSG="No new SHA-256 found in this report (already on the blocklist, or the SHA-256 line is missing)."
+              else MSG="Added $NEW jar hash(es) to the blocklist. $WHEN"; fi ;;
+            verified)
+              if [ "$NEW" = "0" ]; then MSG="Nothing added (no SHA-256 line, already reviewed, or on the blocklist)."
+              else MSG="★ Reviewed: added $NEW file(s) to the reviewed list. $WHEN"; fi
+              if [ -n "$DETAILS" ]; then MSG="$MSG"$'\n\n```\n'"$DETAILS"$'\n```'; fi ;;
+            revoke)
+              if [ "$NEW" = "0" ]; then MSG="None of these files were on the reviewed list."
+              else MSG="Removed $NEW file(s) from the reviewed list. $WHEN"; fi ;;
+          esac
           gh issue comment "$ISSUE_NUMBER" --repo "$GITHUB_REPOSITORY" --body "$MSG"

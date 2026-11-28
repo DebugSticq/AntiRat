@@ -14,14 +14,14 @@ from .antirat import AntiRatScanner
 from .config import Config
 from .sandbox import SandboxManager
 from .storage import Storage
-from .views import (ChecklistButton, CloseTicketButton, HelpTicketView, ReportButton, ReviewButton, RolesView,
-                    SandboxButton, VerifyView)
+from .views import (ChecklistButton, CloseTicketButton, HelpTicketView, ReportButton, ReviewButton,
+                    ReviewRequestButton, RolesView, SandboxButton, VerifyView)
 from .virustotal import VirusTotal
 
 log = logging.getLogger("antirat.bot")
 
 EMOJI_DIR = Path(__file__).resolve().parent.parent / "assets" / "emojis"
-COGS = ("setup", "scan", "links", "lookup", "report", "info", "guard", "community", "updates", "status")
+COGS = ("setup", "scan", "links", "lookup", "report", "verify", "info", "guard", "community", "updates", "status")
 
 
 class AntiRatBot(commands.Bot):
@@ -53,7 +53,8 @@ class AntiRatBot(commands.Bot):
         self.add_view(VerifyView())
         self.add_view(RolesView())
         self.add_view(HelpTicketView())
-        self.add_dynamic_items(SandboxButton, ReportButton, ReviewButton, ChecklistButton, CloseTicketButton)
+        self.add_dynamic_items(SandboxButton, ReportButton, ReviewButton, ReviewRequestButton, ChecklistButton,
+                               CloseTicketButton)
         try:
             await self.scanner.ensure_java(self.http_session)
         except Exception as e:
@@ -66,7 +67,15 @@ class AntiRatBot(commands.Bot):
         if not self.scanner.available():
             log.error("Scanner not ready: needs Java 21+ (downloaded automatically) and access to GitHub.")
         await self.sandbox.start()
-        if self.cfg.guild_id:
+        if self.cfg.public_mode:
+            # Global commands for every server; remove old guild copies so the home server shows no duplicates.
+            if self.cfg.guild_id:
+                home = discord.Object(id=self.cfg.guild_id)
+                self.tree.clear_commands(guild=home)
+                await self.tree.sync(guild=home)
+            synced = await self.tree.sync()
+            log.info("Public mode: synced %d global commands (can take up to an hour to show up)", len(synced))
+        elif self.cfg.guild_id:
             guild = discord.Object(id=self.cfg.guild_id)
             self.tree.copy_global_to(guild=guild)
             synced = await self.tree.sync(guild=guild)
@@ -104,6 +113,28 @@ class AntiRatBot(commands.Bot):
     def channel(self, guild: discord.Guild, key: str) -> discord.abc.GuildChannel | None:
         cid = self.store.channel_id(guild.id, key)
         return guild.get_channel(cid) if cid else None
+
+    def home_guild(self) -> discord.Guild | None:
+        """The AntiRat community server (GUILD_ID)."""
+        return self.get_guild(self.cfg.guild_id) if self.cfg.guild_id else None
+
+    def is_home(self, guild: discord.Guild | None) -> bool:
+        if not self.cfg.guild_id:
+            return guild is not None and not self.cfg.public_mode
+        return guild is not None and guild.id == self.cfg.guild_id
+
+    def channel_or_home(self, guild: discord.Guild | None, key: str) -> discord.abc.GuildChannel | None:
+        """The channel in this server, or (public mode) the one in the AntiRat server."""
+        ch = self.channel(guild, key) if guild else None
+        if ch is None and self.cfg.public_mode:
+            home = self.home_guild()
+            if home is not None:
+                ch = self.channel(home, key)
+        return ch
+
+    def community_link(self, guild: discord.Guild | None) -> str:
+        """Invite to the AntiRat server, shown under results in other servers."""
+        return "" if self.is_home(guild) else self.cfg.community_invite
 
     def role(self, guild: discord.Guild, key: str) -> discord.Role | None:
         rid = self.store.role_id(guild.id, key)

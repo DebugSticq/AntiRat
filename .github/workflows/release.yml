@@ -18,6 +18,7 @@ jobs:
       # Set this once in GitHub: Settings > Secrets and variables > Actions > New repository secret
       MODRINTH_TOKEN: ${{ secrets.MODRINTH_TOKEN }}
       MODRINTH_PROJECT_ID: fSLNJfa0
+      DISCORD_URL: https://discord.gg/ySzwkwPMbE
     steps:
       - uses: actions/checkout@v4
 
@@ -54,17 +55,19 @@ jobs:
           SHA-256: \`$(cut -d' ' -f1 "$JAR.sha256")\`
 
           Verify that this file was built by this repository's release workflow:
-          \`gh attestation verify $(basename "$JAR") --repo ${GITHUB_REPOSITORY}\`"
+          \`gh attestation verify $(basename "$JAR") --repo ${GITHUB_REPOSITORY}\`
+
+          **Got ratted, found a suspicious mod or want your mod reviewed?** Join the AntiRat Discord: ${DISCORD_URL}"
 
       - name: Publish to Modrinth
         if: ${{ env.MODRINTH_TOKEN != '' }}
         run: |
           JAR=$(ls build/libs/*.jar | grep -v -- '-sources.jar' | head -n1)
           VERSION="${GITHUB_REF_NAME#v}"
-          DATA=$(jq -n --arg p "$MODRINTH_PROJECT_ID" --arg v "$VERSION" --arg repo "$GITHUB_REPOSITORY" '{
+          DATA=$(jq -n --arg p "$MODRINTH_PROJECT_ID" --arg v "$VERSION" --arg repo "$GITHUB_REPOSITORY" --arg d "$DISCORD_URL" '{
             name: ("AntiRat " + $v),
             version_number: $v,
-            changelog: ("See https://github.com/" + $repo + "/releases/tag/v" + $v),
+            changelog: ("See https://github.com/" + $repo + "/releases/tag/v" + $v + "\n\nHelp, mod checks and review requests: " + $d),
             dependencies: [],
             game_versions: ["26.3"],
             version_type: "release",

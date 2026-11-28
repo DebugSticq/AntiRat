@@ -48,7 +48,7 @@ class Report(commands.Cog):
             except Exception as ex:
                 log.warning("report scan failed: %s", ex)
 
-        forum = self.bot.channel(guild, "reports")
+        forum = self.bot.channel_or_home(guild, "reports")
         em = embeds.report_embed(data, interaction.user, scan)
         extra = [embeds.scan_embed(scan, interaction.user, self.bot.user)] if scan else []
         view = review_view(interaction.user.id)
@@ -65,13 +65,16 @@ class Report(commands.Cog):
                 thread = await msg.create_thread(name=title)
                 link = thread.jump_url
             else:
-                await interaction.followup.send(f"{e('warn')} The report channel is not set up yet (`/setup`).",
-                                                ephemeral=True)
+                await interaction.followup.send(f"{e('warn')} The report channel is not set up yet (`/setup`)."
+                                                + (f" Report it on the AntiRat Discord: {self.bot.cfg.community_invite}"
+                                                   if self.bot.cfg.community_invite else ""), ephemeral=True)
                 return
         except discord.HTTPException as ex:
             await interaction.followup.send(f"{e('warn')} Could not create the report: {ex.text}", ephemeral=True)
             return
         self.bot.store.incr("stats", "reports")
+        if not self.bot.is_home(guild) and self.bot.cfg.community_invite:
+            link += f"\n-# The report is in the AntiRat Discord: {self.bot.cfg.community_invite}"
         done = discord.Embed(colour=GREEN, title=f"{e('report')}  Thanks for the report!",
                              description=f"Moderators will review it: {link}\n\n"
                                          f"-# If the rat is confirmed, its hash goes on the blocklist and every "

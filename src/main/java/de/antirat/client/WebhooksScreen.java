@@ -23,6 +23,7 @@ public final class WebhooksScreen extends BaseScreen {
             for (String url : r.webhooks()) {
                 String reason = null;
                 if (ModIndex.isTrusted(r.modId())) reason = Lang.t("webhooks.blockedTrusted");
+                else if (r.isReviewed()) reason = Lang.t("webhooks.blockedReviewed");
                 else if (r.verified()) reason = Lang.t("webhooks.blockedVerified");
                 entries.add(new Entry(r.modId(), r.name(), url, reason == null, reason));
             }

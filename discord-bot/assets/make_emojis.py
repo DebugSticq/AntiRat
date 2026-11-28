@@ -222,6 +222,32 @@ save("ar_code", render([
     (mask(lambda d: (d.line([(11, 8), (4, 16), (11, 24)], fill=1, width=3), d.line([(20, 8), (27, 16), (20, 24)], fill=1, width=3))), PURPLE),
     (mask(lambda d: d.line([(18, 6), (13, 26)], fill=1, width=2)), GREY)]))
 
+# star (reviewed file)
+def star(cx, cy, r_out, r_in):
+    import math
+    pts = []
+    for i in range(10):
+        r = r_out if i % 2 == 0 else r_in
+        a = -math.pi / 2 + i * math.pi / 5
+        pts.append((cx + r * math.cos(a), cy + r * math.sin(a)))
+    return lambda d: d.polygon(pts, fill=1)
+GOLD = (250, 200, 50)
+save("ar_star", render([(mask(star(16, 16.5, 14, 6)), GOLD)]))
+# reviewed: green shield with a gold star
+save("ar_reviewed", render([(mask(shield), GREEN), (mask(star(15.5, 14.5, 8, 3.4)), GOLD)]))
+# revoke: grey shield with a red minus
+save("ar_revoke", render([(mask(shield), GREY), (mask(lambda d: d.rectangle([10, 13, 21, 16], fill=1)), RED)]))
+# partner: purple badge with a gold star (trusted developer)
+save("ar_partner", render([
+    (mask(lambda d: (d.polygon([(9, 20), (13, 30), (16, 26), (19, 30), (23, 20)], fill=1))), RED),
+    (mask(lambda d: d.ellipse([5, 2, 27, 24], fill=1)), PURPLE),
+    (mask(star(16, 13.5, 8, 3.4)), GOLD)]))
+# invite: envelope with a plus
+save("ar_invite", render([
+    (mask(lambda d: d.rectangle([3, 8, 24, 25], fill=1)), WHITE),
+    (mask(lambda d: d.line([(4, 9), (13.5, 17), (23, 9)], fill=1, width=2)), GREY),
+    (mask(lambda d: (d.rectangle([23, 15, 26, 28], fill=1), d.rectangle([18, 20, 31, 23], fill=1))), GREEN)]))
+
 # logo: the mod icon itself
 Image.open(ICON).convert("RGBA").resize((128, 128), Image.NEAREST).save(OUT / "ar_logo.png", optimize=True)
 

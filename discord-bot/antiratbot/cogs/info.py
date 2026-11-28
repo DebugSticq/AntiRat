@@ -1,4 +1,4 @@
-"""/help, /about, /hacked, /download, /stats"""
+"""/help, /about, /hacked, /download, /stats, /invite"""
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
@@ -18,10 +18,35 @@ class Info(commands.Cog):
     def __init__(self, bot: "AntiRatBot"):
         self.bot = bot
 
-    def _links(self) -> discord.ui.View:
+    def _links(self, guild: discord.Guild | None = None) -> discord.ui.View:
         repo = self.bot.cfg.github_repo
-        return link_view(("GitHub", f"https://github.com/{repo}", "logo"),
-                         ("Download", f"https://github.com/{repo}/releases/latest", "update"))
+        links = [("GitHub", f"https://github.com/{repo}", "logo"),
+                 ("Download", f"https://github.com/{repo}/releases/latest", "update")]
+        if self.bot.community_link(guild):
+            links.append(("AntiRat Discord", self.bot.cfg.community_invite, "invite"))
+        return link_view(*links)
+
+    def _add_url(self) -> str | None:
+        if not self.bot.cfg.public_mode or not self.bot.application_id:
+            return None
+        perms = discord.Permissions(view_channel=True, send_messages=True, send_messages_in_threads=True,
+                                    embed_links=True, attach_files=True, read_message_history=True,
+                                    manage_messages=True, use_external_emojis=True, add_reactions=True)
+        return discord.utils.oauth_url(self.bot.application_id, permissions=perms,
+                                       scopes=("bot", "applications.commands"))
+
+    @app_commands.command(name="invite", description="Add the AntiRat bot to your server or join the AntiRat community")
+    async def invite_cmd(self, interaction: discord.Interaction) -> None:
+        add = self._add_url()
+        community = self.bot.cfg.community_invite
+        links = []
+        if add:
+            links.append(("Add to your server", add, "server"))
+        if community:
+            links.append(("Join AntiRat", community, "invite"))
+        await interaction.response.send_message(embed=embeds.invite_embed(self.bot.user, add, community),
+                                                view=link_view(*links) if links else discord.utils.MISSING,
+                                                ephemeral=True)
 
     @app_commands.command(name="help", description="All AntiRat bot commands")
     async def help_cmd(self, interaction: discord.Interaction) -> None:
@@ -33,7 +58,7 @@ class Info(commands.Cog):
         sc = self.bot.scanner
         await interaction.response.send_message(
             embed=embeds.about_embed(self.bot.user, self.bot.cfg.github_repo, sc.installed_version,
-                                     sc.blocklist_rules, self.bot.sandbox.enabled), view=self._links())
+                                     sc.blocklist_rules, self.bot.sandbox.enabled), view=self._links(interaction.guild))
 
     @app_commands.command(name="hacked", description="Step-by-step guide if you ran a rat")
     @app_commands.describe(private="Only you can see the guide")
@@ -45,7 +70,7 @@ class Info(commands.Cog):
     async def download_cmd(self, interaction: discord.Interaction) -> None:
         await interaction.response.send_message(
             embed=embeds.download_embed(self.bot.user, self.bot.cfg.github_repo, self.bot.scanner.installed_version),
-            view=self._links())
+            view=self._links(interaction.guild))
 
     @app_commands.command(name="stats", description="How many jars this bot has checked")
     async def stats_cmd(self, interaction: discord.Interaction) -> None:

@@ -30,6 +30,11 @@ def _int(name: str, default: int) -> int:
         return default
 
 
+def _invite(url: str) -> str:
+    url = url.strip()
+    return url if url.startswith(("https://discord.gg/", "https://discord.com/invite/")) else ""
+
+
 @dataclass(frozen=True)
 class Config:
     token: str
@@ -47,6 +52,8 @@ class Config:
     sandbox_secret: str
     virustotal_key: str
     link_scan: bool
+    public_mode: bool
+    community_invite: str
 
     @property
     def max_jar_bytes(self) -> int:
@@ -79,4 +86,6 @@ class Config:
             sandbox_secret=os.environ.get("SANDBOX_SECRET", "").strip(),
             virustotal_key=os.environ.get("VIRUSTOTAL_API_KEY", "").strip(),
             link_scan=_bool("LINK_SCAN", True),
+            public_mode=_bool("PUBLIC_MODE", False),
+            community_invite=_invite(os.environ.get("COMMUNITY_INVITE", "https://discord.gg/ySzwkwPMbE")),
         )

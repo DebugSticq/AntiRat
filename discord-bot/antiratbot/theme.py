@@ -49,6 +49,11 @@ FALLBACK = {
     "ar_radar": "📡",
     "ar_jar": "🫙",
     "ar_code": "🧩",
+    "ar_star": "⭐",
+    "ar_reviewed": "🌟",
+    "ar_revoke": "➖",
+    "ar_partner": "🤝",
+    "ar_invite": "📨",
 }
 
 _resolved: dict[str, str] = {}

@@ -30,6 +30,8 @@ ROLES: list[RoleSpec] = [
              description="Keeps the server safe, reviews rat reports."),
     RoleSpec("rat_hunter", "Rat Hunter", 0x9664DC, hoist=True,
              description="Reported a rat that was confirmed and added to the blocklist."),
+    RoleSpec("verified_dev", "Reviewed Developer", 0xF1C40F, hoist=True,
+             description="Develops a mod that was reviewed by AntiRat (given by a reviewer)."),
     RoleSpec("member", "Member", 0x99AAB5,
              description="Verified member. Given by the button in #verify."),
     RoleSpec("release_pings", "Release Pings", 0x43B560,
@@ -128,6 +130,12 @@ REPORT_TAGS = (
     ForumTagSpec("Clean / false alarm", "ar_safe", moderated=True),
     ForumTagSpec("Needs info", "ar_warn", moderated=True),
 )
+REVIEW_TAGS = (
+    ForumTagSpec("Pending review", "ar_queue", moderated=True),
+    ForumTagSpec("Reviewed", "ar_reviewed", moderated=True),
+    ForumTagSpec("Rejected", "ar_danger", moderated=True),
+    ForumTagSpec("Needs info", "ar_warn", moderated=True),
+)
 SUGGESTION_TAGS = (
     ForumTagSpec("Mod", "ar_logo"),
     ForumTagSpec("Scanner", "ar_scan"),
@@ -150,6 +158,8 @@ CATEGORIES: list[CategorySpec] = [
                     "New AntiRat releases and important news. Get pinged: #roles."),
         ChannelSpec("rule_updates", "🧬・rule-updates", "news", "member_ro",
                     "New rats on the blocklist and rule updates (signed, delivered to every AntiRat install)."),
+        ChannelSpec("verified", "⭐・reviewed-mods", "news", "member_ro",
+                    "Mod files reviewed by the AntiRat team. Exact files only - every version is checked on its own."),
         ChannelSpec("faq", "❓・faq", "text", "member_ro",
                     "Frequently asked questions about AntiRat and rats."),
         ChannelSpec("roles", "🎭・roles", "text", "member_ro",
@@ -167,6 +177,9 @@ CATEGORIES: list[CategorySpec] = [
         ChannelSpec("reports", "🚩・rat-reports", "forum", "reports",
                     "Rat reports created with /report. Moderators review every post; confirmed rats go on the blocklist.",
                     tags=REPORT_TAGS),
+        ChannelSpec("reviews", "🌟・review-requests", "forum", "reports",
+                    "Review requests created with /verify-request. The bot scans each file (static, sandbox, "
+                    "VirusTotal), a reviewer decides. Reviewed files get a ★ in AntiRat.", tags=REVIEW_TAGS),
     )),
     CategorySpec("community", "💬 COMMUNITY", (
         ChannelSpec("general", "💬・general", "text", "member_rw", "Chat about anything AntiRat and Minecraft."),
@@ -247,5 +260,12 @@ FAQ = [
     ("What does the sandbox do?", "Suspicious jars are started in an isolated, offline Minecraft instance with a "
                                   "decoy session token and fake account files. The bot reports what the mod tried "
                                   "to read, run or send. The mod never reaches the internet."),
+    ("What does ★ Reviewed by AntiRat mean?", "The team checked **this exact file** (static scan, sandbox, "
+                                              "VirusTotal, manual look) and found nothing malicious. AntiRat then "
+                                              "shows a ★ and stops false alarms. Another version or a re-upload has "
+                                              "a different hash and is NOT reviewed. Not a guarantee."),
+    ("How do I get my mod reviewed?", "Use /verify-request with the jar and its official download page, or the "
+                                      "\"Request review\" button in AntiRat. Developers with several releases can "
+                                      "become trusted developers - new Modrinth files are then checked automatically."),
     ("I got ratted - what now?", "Follow the guide in #i-got-ratted or use /hacked."),
 ]

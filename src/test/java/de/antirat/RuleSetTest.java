@@ -36,6 +36,27 @@ class RuleSetTest {
     }
 
     @Test
+    void trustEntriesAreParsedAndBlocklistWins() {
+        String good = "a".repeat(64);
+        String both = "b".repeat(64);
+        RuleSet r = RuleSet.parse("""
+                version|5
+                rule|1|EXFIL|x|y
+                trust|%s|skyblocker|5.2.0|Reviewed 2026-11-28 (#12)
+                trust|%s|evil|1.0|oops
+                hash|%s|known rat
+                trust|deadbeef|short|1|ignored, not a sha256
+                """.formatted(good.toUpperCase(), both, both), "test");
+        RuleSet.Trust t = r.trusted.get(good);
+        assertEquals("skyblocker", t.modId());
+        assertEquals("5.2.0", t.version());
+        assertEquals("Reviewed 2026-11-28 (#12)", t.note());
+        assertFalse(r.trusted.containsKey(both), "a blocklisted hash must never count as reviewed");
+        assertEquals(1, r.trusted.size());
+        assertEquals(null, Reviewed.lookup(good, java.util.Set.of(good)), "user blocklist overrides the review too");
+    }
+
+    @Test
     void signatureCheckAcceptsOnlyTheRightKey() throws Exception {
         KeyPair good = KeyPairGenerator.getInstance("Ed25519").generateKeyPair();
         KeyPair evil = KeyPairGenerator.getInstance("Ed25519").generateKeyPair();

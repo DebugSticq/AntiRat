@@ -129,7 +129,8 @@ class ReportButton(discord.ui.DynamicItem[discord.ui.Button], template=r"ar:rep:
         await interaction.response.send_modal(ReportModal(sha256=self.sha))
 
 
-def scan_view(sha256: str, sandbox: bool, report: bool = True) -> discord.ui.View:
+def scan_view(sha256: str, sandbox: bool, report: bool = True, community: str = "") -> discord.ui.View:
+    """community: invite of the AntiRat server, shown in other servers (public mode)."""
     v = discord.ui.View(timeout=None)
     if sha256:
         v.add_item(discord.ui.Button(label="VirusTotal", style=discord.ButtonStyle.link,
@@ -138,6 +139,9 @@ def scan_view(sha256: str, sandbox: bool, report: bool = True) -> discord.ui.Vie
             v.add_item(SandboxButton(sha256))
         if report:
             v.add_item(ReportButton(sha256))
+    if community:
+        v.add_item(discord.ui.Button(label="AntiRat Discord", style=discord.ButtonStyle.link, url=community,
+                                     emoji=partial("invite")))
     return v
 
 
@@ -195,6 +199,39 @@ def review_view(reporter: int) -> discord.ui.View:
     v = discord.ui.View(timeout=None)
     for action in ("confirm", "reject", "info"):
         v.add_item(ReviewButton(action, reporter))
+    return v
+
+
+# ------------------------------------------------------------------------------------------ reviews
+
+class ReviewRequestButton(discord.ui.DynamicItem[discord.ui.Button],
+                          template=r"ar:vr:(?P<action>approve|approvedev|reject|info):(?P<user>\d+)"):
+    LABELS = {"approve": ("Approve", discord.ButtonStyle.success, "reviewed"),
+              "approvedev": ("Approve + developer role", discord.ButtonStyle.success, "partner"),
+              "reject": ("Reject", discord.ButtonStyle.danger, "danger"),
+              "info": ("Needs info", discord.ButtonStyle.secondary, "warn")}
+
+    def __init__(self, action: str, user: int) -> None:
+        label, style, icon = self.LABELS[action]
+        super().__init__(discord.ui.Button(label=label, style=style, custom_id=f"ar:vr:{action}:{user}",
+                                           emoji=partial(icon)))
+        self.action = action
+        self.user = user
+
+    @classmethod
+    async def from_custom_id(cls, interaction: discord.Interaction, item: discord.ui.Button, match: re.Match[str]):
+        return cls(match["action"], int(match["user"]))
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        await bot_of(interaction).get_cog("Verify").decide(interaction, self.action, self.user)  # type: ignore[union-attr]
+
+
+def review_request_view(user: int, developer: bool) -> discord.ui.View:
+    v = discord.ui.View(timeout=None)
+    for action in ("approve", "approvedev", "reject", "info"):
+        if action == "approvedev" and not developer:
+            continue
+        v.add_item(ReviewRequestButton(action, user))
     return v
 
 
