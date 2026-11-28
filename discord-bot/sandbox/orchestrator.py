@@ -46,6 +46,9 @@ PREFIX = "antirat-sb-"
 GAME_HOSTS = re.compile(r"(^|\.)(minecraftservices\.com|mojang\.com|minecraft\.net|xboxlive\.com|live\.com|"
                         r"microsoft\.com|microsoftonline\.com|realms\.minecraft\.net|fabricmc\.net)$", re.I)
 SUSPICIOUS_TAGS = {"webhook", "telegram", "paste", "upload", "tunnel", "ip-lookup", "code-host"}
+# Commands the game itself runs for hardware/system info (OSHI, JNA, LWJGL) - never counted against a mod.
+SYSTEM_INFO = re.compile(r"^(/s?bin/|/usr/s?bin/)?(ldconfig|uname|lscpu|id|getconf|nproc|lsb_release|xrandr|glxinfo|"
+                         r"cat /proc/|dmidecode|lshw|udevadm|lsblk|df|free|hostname|whoami|locale)(\s|$)")
 SHELLS = re.compile(r"(^|[/\\\s])(sh|bash|zsh|dash|cmd(\.exe)?|powershell(\.exe)?|pwsh|curl|wget|nc|ncat|python3?|"
                     r"perl|ruby|osascript|reg(\.exe)?|schtasks|crontab|systemctl|chmod|wscript|cscript|mshta|"
                     r"rundll32|certutil|bitsadmin)(\s|$)", re.I)
@@ -542,7 +545,10 @@ def build_report(jar: Path, work: Path, canaries: dict[str, str], seconds: int, 
             elif what:
                 files.append({"path": path, "what": what, "by": by, "sensitive": True})
         elif t == "process":
-            procs.append({"cmd": e.get("cmd", ""), "by": by})
+            cmd = str(e.get("cmd", "")).strip()
+            # only programs started from a mod's code count (the game itself runs system-info tools)
+            if by and not SYSTEM_INFO.match(cmd):
+                procs.append({"cmd": cmd, "by": by})
         elif t == "socket" and by and e.get("op") == "send":
             sockets.append({"host": e.get("host"), "port": e.get("port"), "by": by})
         elif t == "error":
