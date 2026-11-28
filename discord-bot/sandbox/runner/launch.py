@@ -156,6 +156,30 @@ def pump(proc: subprocess.Popen, t0: float) -> None:
                 save_status()
 
 
+def read_crash_report() -> None:
+    """Minecraft's crash report has the real reason (description + exception); copy it and put it in the status."""
+    reports = sorted((GAME / "crash-reports").glob("*.txt"))
+    if not reports:
+        return
+    text = reports[-1].read_text(errors="replace")
+    (OUT / "crash-report.txt").write_text(text[:200_000])
+    desc = re.search(r"^Description: (.+)$", text, re.M)
+    lines = text.splitlines()
+    details = []
+    if desc:
+        i = lines.index(desc.group(0))
+        for l in lines[i + 1:i + 40]:
+            t = l.strip()
+            if t and not t.startswith("at ") and not t.startswith("..."):
+                details.append(t[:300])
+            if len(details) >= 4:
+                break
+    caused = [l.strip()[:300] for l in lines if l.strip().startswith("Caused by:")][:3]
+    status["crash"] = ("Crash report: " + desc.group(1)) if desc else "Crash report written"
+    status["crashDetails"] = (details + caused)[:6]
+    save_status()
+
+
 def main() -> int:
     OUT.mkdir(parents=True, exist_ok=True)
     env = dict(os.environ)
@@ -242,6 +266,7 @@ def main() -> int:
             proc.wait()
     status["exitCode"] = proc.returncode
     reader.join(timeout=3)
+    read_crash_report()
     if not status["reachedTitle"] and not status["crash"] and time.time() - t0 < seconds - 2:
         status["crash"] = f"game exited early (code {proc.returncode})"
     save_status()
