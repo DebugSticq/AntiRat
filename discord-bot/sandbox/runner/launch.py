@@ -27,12 +27,12 @@ MAX_LOG = 5 * 1024 * 1024
 
 TITLE = re.compile(r"(Sound engine started|minecraft:textures/atlas/blocks\.png-atlas|Created: \d+x\d+x\d+ "
                    r"minecraft:textures/atlas)")
-CRASH = re.compile(r"(Incompatible mods? (found|set)|Mod resolution (failed|encountered)|---- Minecraft Crash Report|"
+CRASH = re.compile(r"(Incompatible mods? (found|set)|OpenGL|GLFW|GlDevice|Unable to create|Failed to create GL|Mod resolution (failed|encountered)|---- Minecraft Crash Report|"
                    r"Exception in thread \"main\"|UnsupportedClassVersionError|requires (version|any version of) |"
                    r"Failed to (create|initialize) (window|the game)|GLFW error|Could not find or load main class)")
 
 status: dict = {"started": False, "reachedTitle": False, "bootSeconds": None, "crash": "", "crashDetails": [],
-                "exitCode": None, "modName": ""}
+                "exitCode": None, "modName": "", "gl": ""}
 lock = threading.Lock()
 
 
@@ -138,9 +138,10 @@ def pump(proc: subprocess.Popen, t0: float) -> None:
                 status["reachedTitle"] = True
                 status["bootSeconds"] = int(time.time() - t0)
                 save_status()
-            if details_left > 0 and line.strip():
-                details_left -= 1
-                status["crashDetails"].append(re.sub(r"^\[[^\]]*\]\s*(\[[^\]]*\]:?\s*)?", "", line.strip())[:300])
+            stripped = line.strip()
+            if details_left > 0 and stripped and not stripped.startswith("at ") and not stripped.startswith("..."):
+                details_left -= 1  # keep messages and "Caused by:" lines, skip stack frames
+                status["crashDetails"].append(re.sub(r"^\[[^\]]*\]\s*(\[[^\]]*\]:?\s*)?", "", stripped)[:300])
                 save_status()
             if not status["crash"] and CRASH.search(line):
                 status["crash"] = line.strip()[:400]
@@ -168,12 +169,23 @@ def main() -> int:
     store = truststore()
     # The game must not see any SB_* variable (would reveal the sandbox and the decoy values).
     game_env = {k: v for k, v in env.items() if not k.startswith("SB_")}
-    game_env.update({"DISPLAY": ":99", "LIBGL_ALWAYS_SOFTWARE": "1", "ALSOFT_DRIVERS": "null",
-                     "HOME": str(HOME), "USER": "player"})
+    # Software OpenGL (no GPU in the sandbox): Mesa llvmpipe, reporting a full OpenGL 4.6 core profile
+    game_env.update({"DISPLAY": ":99", "LIBGL_ALWAYS_SOFTWARE": "1", "GALLIUM_DRIVER": "llvmpipe",
+                     "MESA_GL_VERSION_OVERRIDE": "4.6", "MESA_GLSL_VERSION_OVERRIDE": "460",
+                     "LP_NUM_THREADS": "2", "ALSOFT_DRIVERS": "null", "HOME": str(HOME), "USER": "player"})
 
-    xvfb = subprocess.Popen(["Xvfb", ":99", "-screen", "0", "1280x720x24", "-nolisten", "tcp"],
-                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    xvfb = subprocess.Popen(["Xvfb", ":99", "-screen", "0", "1280x720x24", "-nolisten", "tcp", "+extension", "GLX",
+                             "+render", "-noreset"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     time.sleep(1.5)
+    try:  # which OpenGL the game will get - shown in the report when the game cannot start
+        info = subprocess.run(["glxinfo", "-B"], env=game_env, capture_output=True, text=True, timeout=20).stdout
+        (OUT / "glinfo.txt").write_text(info[:4000])
+        renderer = re.search(r"OpenGL renderer string: (.+)", info)
+        core = re.search(r"OpenGL core profile version string: (.+)", info)
+        status["gl"] = ((renderer.group(1) if renderer else "no OpenGL") + " / " + (core.group(1) if core else "?"))[:160]
+    except Exception as ex:
+        status["gl"] = f"glxinfo failed: {ex}"[:160]
+    save_status()
     cmd = ["java", "-Xms512m", "-Xmx2g", "-XX:+UseG1GC",
            "-javaagent:/opt/sb/observe.jar", "-Dantirat.sb.events=/sb/out/events.jsonl", f"-Dantirat.sb.game={GAME}",
            "-Dfabric.debug.disableClassPathIsolation=true",

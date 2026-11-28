@@ -16,7 +16,7 @@ RUN ASM=$(find /opt/mc/libraries/org/ow2/asm/asm -name 'asm-*.jar' | sort | tail
 
 FROM ${JDK_IMAGE}
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      python3 xvfb xauth libgl1 libgl1-mesa-dri libglx-mesa0 libegl1 libgbm1 \
+      python3 xvfb xauth mesa-utils libgl1 libgl1-mesa-dri libglx-mesa0 libegl1 libgbm1 libvulkan1 mesa-vulkan-drivers \
       libxrandr2 libxcursor1 libxi6 libxxf86vm1 libxtst6 libxext6 libxrender1 libxinerama1 fonts-dejavu-core \
  && rm -rf /var/lib/apt/lists/* \
  && groupadd -g 10001 player && useradd -u 10001 -g 10001 -d /home/player -s /usr/sbin/nologin player \

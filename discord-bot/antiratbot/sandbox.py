@@ -91,7 +91,11 @@ class SandboxReport:
         else:
             game_line = "Did not start" + (f": {code(g.get('crash', '')[:200])}" if g.get("crash") else "")
         if g.get("crashDetails"):
-            game_line = "Mod not loaded:\n" + "\n".join(code(x[:140]) for x in g["crashDetails"][:4])
+            label = "Game crashed:" if g.get("reachedTitle") is False and not d.get("dependencies", {}).get("missing") \
+                and "Mod resolution" not in g.get("crash", "") and "Incompatible" not in g.get("crash", "") else "Mod not loaded:"
+            game_line = label + "\n" + "\n".join(code(x[:140]) for x in g["crashDetails"][:4])
+            if g.get("gl"):
+                game_line += f"\n-# Graphics: {g['gl'][:120]}"
         if g.get("unsupportedVersion"):
             game_line = f"Not started - the mod is built for Minecraft {code(g['unsupportedVersion'])}"
         elif d.get("minecraft"):
