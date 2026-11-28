@@ -178,7 +178,10 @@ public final class SelfCheck {
                 integrity = Integrity.UNKNOWN_VERSION;
             } else if (r.statusCode() == 200) {
                 String expected = r.body().trim().split("\\s+")[0].toLowerCase(Locale.ROOT);
-                integrity = expected.equals(ownSha256) ? Integrity.OFFICIAL : Integrity.MODIFIED;
+                // Only a real SHA-256 counts. Anything else (captive portal, proxy page, a fake server) means we
+                // could not check - never call a genuine jar "modified" because of a garbage answer.
+                if (!expected.matches("[0-9a-f]{64}")) integrity = Integrity.OFFLINE;
+                else integrity = expected.equals(ownSha256) ? Integrity.OFFICIAL : Integrity.MODIFIED;
             } else {
                 integrity = Integrity.OFFLINE;
             }

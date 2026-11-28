@@ -5,9 +5,9 @@ ARG JDK_IMAGE=eclipse-temurin:25-jdk
 FROM ${JDK_IMAGE} AS build
 RUN apt-get update && apt-get install -y --no-install-recommends python3 ca-certificates && rm -rf /var/lib/apt/lists/*
 ARG MC_VERSION=26.3
-ARG FULL_ASSETS=0
+ARG NO_ASSETS=0
 COPY prepare.py Observe.java /build/
-RUN python3 /build/prepare.py --mc "$MC_VERSION" --out /opt/mc $( [ "$FULL_ASSETS" = 1 ] && echo --assets )
+RUN python3 /build/prepare.py --mc "$MC_VERSION" --out /opt/mc $( [ "$NO_ASSETS" = 1 ] && echo --no-assets )
 RUN ASM=$(find /opt/mc/libraries/org/ow2/asm/asm -name 'asm-*.jar' | sort | tail -n1) \
  && mkdir -p /build/cls /opt/sb \
  && javac --release 21 -cp "$ASM" -d /build/cls /build/Observe.java \

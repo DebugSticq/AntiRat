@@ -174,6 +174,8 @@ def main() -> int:
                      "MESA_GL_VERSION_OVERRIDE": "4.6", "MESA_GLSL_VERSION_OVERRIDE": "460",
                      "LP_NUM_THREADS": "2", "ALSOFT_DRIVERS": "null", "HOME": str(HOME), "USER": "player"})
 
+    os.makedirs("/tmp/.X11-unix", mode=0o1777, exist_ok=True)
+    os.makedirs("/tmp/jna", exist_ok=True)
     # Try several virtual screen setups until GLX offers a usable OpenGL visual (Minecraft needs one for its window).
     xvfb, gl_ok = None, False
     attempts = [["-screen", "0", "1280x720x24"], ["-screen", "0", "1280x720x24+32"],
@@ -209,7 +211,8 @@ def main() -> int:
            "-javaagent:/opt/sb/observe.jar", "-Dantirat.sb.events=/sb/out/events.jsonl", f"-Dantirat.sb.game={GAME}",
            "-Dfabric.debug.disableClassPathIsolation=true",
            f"-Djavax.net.ssl.trustStore={store}", "-Djavax.net.ssl.trustStorePassword=changeit",
-           "-Dorg.lwjgl.system.SharedLibraryExtractPath=/tmp/lwjgl", f"-Duser.home={HOME}",
+           "-Dorg.lwjgl.system.SharedLibraryExtractPath=/tmp/lwjgl", "-Djna.tmpdir=/tmp/jna",
+           f"-Duser.home={HOME}",
            "-cp", ":".join(launch["classpath"]), launch["mainClass"],
            "--username", env.get("SB_USERNAME", "Player"), "--uuid", uuid.uuid4().hex,
            "--accessToken", env.get("SB_TOKEN", "0"), "--userType", "msa", "--clientId", uuid.uuid4().hex,

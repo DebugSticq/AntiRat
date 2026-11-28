@@ -3,7 +3,7 @@
 Every file is verified against the hash published by Mojang / Fabric / Modrinth. Runs only while the Docker
 image is built (with internet); the finished sandbox has no network at all.
 
-    python3 prepare.py --mc 26.3 --out /opt/mc [--assets]
+    python3 prepare.py --mc 26.3 --out /opt/mc [--no-assets]
 """
 from __future__ import annotations
 
@@ -76,7 +76,7 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--mc", default="26.3")
     ap.add_argument("--out", type=Path, default=Path("/opt/mc"))
-    ap.add_argument("--assets", action="store_true", help="also download all assets (sounds, languages; ~500 MB)")
+    ap.add_argument("--no-assets", action="store_true", help="skip the asset objects (Minecraft 26.x does not start without them)")
     a = ap.parse_args()
     out: Path = a.out
     libs = out / "libraries"
@@ -105,14 +105,18 @@ def main() -> None:
     idx = version["assetIndex"]
     index_path = out / "assets" / "indexes" / f"{idx['id']}.json"
     download(idx["url"], index_path, sha1=idx["sha1"])
-    if a.assets:
-        objects = json.loads(index_path.read_text())["objects"]
-        for i, obj in enumerate(objects.values()):
-            h = obj["hash"]
+    if not a.no_assets:
+        from concurrent.futures import ThreadPoolExecutor
+        objects = list({o["hash"] for o in json.loads(index_path.read_text())["objects"].values()})
+
+        def fetch(h: str) -> None:
             download(f"https://resources.download.minecraft.net/{h[:2]}/{h}", out / "assets" / "objects" / h[:2] / h,
                      sha1=h)
-            if i % 500 == 0:
-                print(f"assets {i}/{len(objects)}", flush=True)
+        with ThreadPoolExecutor(16) as pool:
+            for i, _ in enumerate(pool.map(fetch, objects)):
+                if i % 1000 == 0:
+                    print(f"assets {i}/{len(objects)}", flush=True)
+        print(f"assets {len(objects)}/{len(objects)}", flush=True)
 
     # ---- Fabric Loader
     loaders = get_json(f"{FABRIC_META}/versions/loader/{urllib.parse.quote(a.mc)}")
