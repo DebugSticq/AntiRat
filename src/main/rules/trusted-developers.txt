@@ -9,3 +9,4 @@
 # Format: <modrinth-slug-or-id>|<note>
 # Example:
 # skyblocker|Skyblocker team, partner since 2026-11
+exotico|yeee (added by Flori)
