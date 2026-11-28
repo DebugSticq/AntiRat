@@ -50,7 +50,15 @@ class Scan(commands.Cog):
         final = self.bot.uploads / f"{sha}.jar"
         os.replace(tmp, final)
         os.utime(final)
+        # remember the original file name for the "Run in sandbox" button (the file itself is named by hash)
+        (self.bot.uploads / f"{sha}.name").write_text(os.path.basename(att.filename)[:120], encoding="utf-8")
         return final
+
+    def original_name(self, sha: str) -> str:
+        try:
+            return (self.bot.uploads / f"{sha}.name").read_text(encoding="utf-8").strip() or f"{sha[:12]}….jar"
+        except OSError:
+            return f"{sha[:12]}….jar"
 
     async def scan_attachment(self, att: discord.Attachment) -> tuple[ScanResult, Path]:
         path = await self.fetch(att)
@@ -138,10 +146,11 @@ class Scan(commands.Cog):
             await interaction.response.send_message(
                 f"{e('queue')} Sandbox limit reached - try again in {wait // 60 + 1} min.", ephemeral=True)
             return
-        await interaction.response.send_message(embed=embeds.sandbox_queued_embed(path.name,
+        name = self.original_name(sha)
+        await interaction.response.send_message(embed=embeds.sandbox_queued_embed(name,
                                                                                   self.bot.sandbox.position() + 1))
         status = await interaction.original_response()
-        await self.enqueue(path, path.name, interaction.user, status.channel, status=status)
+        await self.enqueue(path, name, interaction.user, status.channel, status=status)
 
     # ---------------------------------------------------------------------------------- sandbox
     async def enqueue(self, path: Path, display: str, user: discord.abc.User, channel, *, status=None,
