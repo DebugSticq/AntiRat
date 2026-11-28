@@ -20,6 +20,12 @@ class BlocklistTest {
     }
 
     @Test
+    void hashNotesNameFamilyAndSource() {
+        String note = RuleSet.get().hashNotes.get("dc43c4685c3f47808ac207d1667cc1eb915b2d82");
+        assertTrue(note != null && note.startsWith("fractureiser") && note.contains("tech.md"), String.valueOf(note));
+    }
+
+    @Test
     void unknownFilesDoNotMatch() {
         assertFalse(Blocklist.matches(Blocklist.bundled(), "0000000000000000000000000000000000000000",
                 "0000000000000000000000000000000000000000000000000000000000000000"));

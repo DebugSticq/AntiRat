@@ -26,7 +26,7 @@ import java.util.List;
  * <pre>
  *   (no arguments)              scanner window
  *   --cli [folders...]          scan in the console (no folders = all launchers found); exit code 2 = suspicious mods
- *   --lang en|de                language
+ *   --lang en|de|fr|es               language
  *   --no-modrinth               skip the Modrinth check
  *   --keygen &lt;folder&gt;          create a key pair for signed rule updates
  *   --encode rules.txt out.bin  encode a rules file
@@ -67,6 +67,22 @@ public final class StandaloneMain {
             sign(Paths.get(a.get(1)), Paths.get(a.get(2)));
             return;
         }
+        int rc = a.indexOf("--rules-cache");
+        if (rc >= 0 && rc + 1 < a.size()) {
+            RuleSet.useCachedUpdate(Paths.get(a.get(rc + 1)));
+            a.remove(rc + 1);
+            a.remove(rc);
+        }
+        if (!a.isEmpty() && a.get(0).equals("--json")) {
+            AntiRatLog.setQuiet(true);
+            utf8Out().println(JsonOutput.scan(a.subList(1, a.size()), modrinth));
+            return;
+        }
+        if (!a.isEmpty() && a.get(0).equals("--json-blocklist")) {
+            AntiRatLog.setQuiet(true);
+            utf8Out().println(JsonOutput.blocklist());
+            return;
+        }
         boolean cli = a.remove("--cli");
         if (cli || GraphicsEnvironment.isHeadless()) {
             System.exit(runCli(a, modrinth));
@@ -77,6 +93,11 @@ public final class StandaloneMain {
         ScannerWindow.open(modrinth);
     }
 
+    /** JSON is always UTF-8, whatever the console encoding is. */
+    private static java.io.PrintStream utf8Out() {
+        return new java.io.PrintStream(new java.io.FileOutputStream(java.io.FileDescriptor.out), true, StandardCharsets.UTF_8);
+    }
+
     static String usage() {
         return """
                 AntiRat %s - scanner for rat mods
@@ -84,7 +105,10 @@ public final class StandaloneMain {
                   java -jar antirat.jar                    open the scanner window
                   java -jar antirat.jar --cli [folders]    scan in the console (default: all launchers found)
                       --no-modrinth                        skip the Modrinth check
-                      --lang en|de                         language
+                      --lang en|de|fr|es                        language
+                  java -jar antirat.jar --json [--no-modrinth] <file.jar>...   scan single jars, print JSON
+                  java -jar antirat.jar --json-blocklist   print the hash blocklist with notes as JSON
+                      --rules-cache <folder>               use a downloaded, signed rules.bin from this folder
                   java -jar antirat.jar --keygen <folder>  create a key pair for signed rule updates
                   java -jar antirat.jar --encode rules.txt rules.bin
                   java -jar antirat.jar --sign rules.bin private-key.txt

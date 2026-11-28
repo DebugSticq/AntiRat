@@ -145,6 +145,15 @@ because a running game keeps its jars locked). To undo, move the file back.
 
 Everything is also written to `logs/antirat.log`.
 
+## Discord bot
+
+[`discord-bot/`](discord-bot/) contains the community bot: `/scan` with this scanner, an isolated offline Minecraft
+sandbox for suspicious mods, `/hash`, `/report` (confirmed rats go to the blocklist), and `/setup`, which builds the
+whole server. Runs on Pelican; see its README.
+
+The scanner jar has a machine-readable mode for tools like the bot:
+`java -jar antirat.jar --json [--no-modrinth] mod.jar` and `--json-blocklist`.
+
 ## Building
 
 Requires **JDK 25** (Minecraft 26.x) and the Gradle wrapper (Gradle 9.5).

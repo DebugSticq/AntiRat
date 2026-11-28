@@ -48,6 +48,11 @@ public final class StandaloneScanner {
         public String modrinthVersion;
         public boolean disabled;
         public String error;
+        /** Minecraft versions and dependencies declared in fabric.mod.json (for the sandbox). */
+        public String minecraftDep = "";
+        public List<String> depends = new ArrayList<>();
+        /** fabric, quilt, forge, neoforge or "" (unknown). */
+        public String loader = "";
 
         public boolean verified() {
             return "verified".equals(modrinth);
@@ -107,7 +112,26 @@ public final class StandaloneScanner {
             }
         }
         pool.shutdown();
+        finish(todo, modrinth);
+        return todo;
+    }
 
+    /** Scans single jar files (used by --json, e.g. for the Discord bot). */
+    public static List<JarResult> scanFiles(List<Path> files, boolean modrinth) {
+        List<JarResult> todo = new ArrayList<>();
+        for (Path jar : files) {
+            JarResult r = new JarResult();
+            r.file = jar;
+            r.name = jar.getFileName().toString();
+            scanJar(r);
+            todo.add(r);
+        }
+        finish(todo, modrinth);
+        return todo;
+    }
+
+    /** Modrinth status, blocklist and sorting on top of the bytecode results. */
+    private static void finish(List<JarResult> todo, boolean modrinth) {
         Set<String> blocked = Blocklist.bundled();
         if (modrinth) {
             Set<String> ask = new HashSet<>();
@@ -138,7 +162,6 @@ public final class StandaloneScanner {
             }
         }
         todo.sort(Comparator.comparingInt((JarResult r) -> r.score).reversed().thenComparing(r -> r.name.toLowerCase(Locale.ROOT)));
-        return todo;
     }
 
     /** Scans one jar: the jar itself and every nested jar (META-INF/jars) like the game would load them. */
@@ -200,11 +223,23 @@ public final class StandaloneScanner {
                     if (json.get("id") != null) r.modId = json.get("id").toString();
                     if (json.get("name") != null) r.name = json.get("name").toString();
                     if (json.get("version") != null) r.version = json.get("version").toString();
+                    if (json.get("depends") instanceof Map<?, ?> deps) {
+                        for (Map.Entry<?, ?> d : deps.entrySet()) {
+                            String id = String.valueOf(d.getKey());
+                            if (id.equals("minecraft")) r.minecraftDep = String.valueOf(d.getValue());
+                            r.depends.add(id);
+                        }
+                    }
                 }
+                r.loader = meta.startsWith("quilt") ? "quilt" : "fabric";
                 return;
             } catch (Exception ignored) {
                 // some mods ship slightly invalid JSON (comments, trailing commas)
+                r.loader = meta.startsWith("quilt") ? "quilt" : "fabric";
+                return;
             }
         }
+        if (Files.isRegularFile(root.resolve("META-INF/neoforge.mods.toml"))) r.loader = "neoforge";
+        else if (Files.isRegularFile(root.resolve("META-INF/mods.toml")) || Files.isRegularFile(root.resolve("mcmod.info"))) r.loader = "forge";
     }
 }

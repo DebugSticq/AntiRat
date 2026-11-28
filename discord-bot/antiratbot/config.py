@@ -1,0 +1,78 @@
+"""Configuration from environment variables and an optional .env file (no extra dependency)."""
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from pathlib import Path
+
+
+def _load_dotenv(path: Path) -> None:
+    if not path.is_file():
+        return
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        value = value.strip().strip('"').strip("'")
+        os.environ.setdefault(key.strip(), value)
+
+
+def _bool(name: str, default: bool) -> bool:
+    v = os.environ.get(name, "").strip().lower()
+    return default if not v else v in ("1", "true", "yes", "on")
+
+
+def _int(name: str, default: int) -> int:
+    try:
+        return int(os.environ.get(name, "").strip() or default)
+    except ValueError:
+        return default
+
+
+@dataclass(frozen=True)
+class Config:
+    token: str
+    guild_id: int | None
+    github_repo: str
+    github_token: str
+    data_dir: Path
+    max_jar_mb: int
+    sandbox_enabled: bool
+    sandbox_runtime: str
+    sandbox_seconds: int
+    sandbox_per_user_hour: int
+    sandbox_auto: bool
+    sandbox_url: str
+    sandbox_secret: str
+
+    @property
+    def max_jar_bytes(self) -> int:
+        return self.max_jar_mb * 1024 * 1024
+
+    @staticmethod
+    def load(base: Path) -> "Config":
+        _load_dotenv(base / ".env")
+        token = os.environ.get("DISCORD_TOKEN", "").strip()
+        if not token:
+            raise SystemExit("DISCORD_TOKEN is not set (copy .env.example to .env and fill it in).")
+        gid = os.environ.get("GUILD_ID", "").strip()
+        data = Path(os.environ.get("DATA_DIR", "data"))
+        if not data.is_absolute():
+            data = base / data
+        data.mkdir(parents=True, exist_ok=True)
+        return Config(
+            token=token,
+            guild_id=int(gid) if gid.isdigit() else None,
+            github_repo=os.environ.get("GITHUB_REPO", "DebugSticq/AntiRat").strip(),
+            github_token=os.environ.get("GITHUB_TOKEN", "").strip(),
+            data_dir=data,
+            max_jar_mb=_int("MAX_JAR_MB", 25),
+            sandbox_enabled=_bool("SANDBOX_ENABLED", False),
+            sandbox_runtime=os.environ.get("SANDBOX_RUNTIME", "runsc").strip() or "runsc",
+            sandbox_seconds=max(30, min(600, _int("SANDBOX_SECONDS", 120))),
+            sandbox_per_user_hour=max(1, _int("SANDBOX_PER_USER_HOUR", 3)),
+            sandbox_auto=_bool("SANDBOX_AUTO", True),
+            sandbox_url=os.environ.get("SANDBOX_URL", "").strip().rstrip("/"),
+            sandbox_secret=os.environ.get("SANDBOX_SECRET", "").strip(),
+        )

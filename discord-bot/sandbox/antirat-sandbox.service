@@ -1,0 +1,31 @@
+# systemd unit for the sandbox worker on the VPS host.
+#   sudo cp sandbox/antirat-sandbox.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now antirat-sandbox
+[Unit]
+Description=AntiRat sandbox worker (runs mods isolated in Docker/gVisor)
+After=docker.service network-online.target
+Requires=docker.service
+
+[Service]
+Type=simple
+User=antirat-sandbox
+Group=docker
+WorkingDirectory=/opt/antirat/discord-bot
+EnvironmentFile=/etc/antirat-sandbox.env
+ExecStart=/opt/antirat/venv/bin/python -m sandbox.worker
+Restart=on-failure
+RestartSec=10
+# Hardening of the worker process itself (the mods run in the containers, not here)
+NoNewPrivileges=true
+PrivateTmp=false
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/tmp
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+
+[Install]
+WantedBy=multi-user.target
