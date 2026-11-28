@@ -35,8 +35,10 @@ log = logging.getLogger("antirat.worker")
 
 
 def load_env(path: str = "/etc/antirat-sandbox.env") -> None:
+    """Reads the config file when started by hand. Under systemd the values already come from EnvironmentFile=
+    and the file is root-only (chmod 600), so an unreadable file is simply skipped."""
     p = Path(os.environ.get("SANDBOX_ENV_FILE", path))
-    if p.is_file():
+    if p.is_file() and os.access(p, os.R_OK):
         for raw in p.read_text().splitlines():
             line = raw.strip()
             if line and not line.startswith("#") and "=" in line:
