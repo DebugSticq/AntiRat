@@ -107,6 +107,9 @@ def make_world(version: dict, out: Path) -> None:
     target = out / "world-template"
     shutil.rmtree(target, ignore_errors=True)
     shutil.copytree(work / "world", target, ignore=shutil.ignore_patterns("session.lock"))
+    # Minecraft saves level.dat via temp files (mode 600, owner root): make it readable for the sandbox user
+    for p in [target, *target.rglob("*")]:
+        p.chmod(0o755 if p.is_dir() else 0o644)
     shutil.rmtree(work, ignore_errors=True)
     print("World template created")
 

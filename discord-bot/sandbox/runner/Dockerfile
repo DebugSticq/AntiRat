@@ -17,7 +17,8 @@ RUN ASM=$(find /opt/mc/libraries/org/ow2/asm/asm -name 'asm-*.jar' | sort | tail
  && javac --release 21 -nowarn -cp "$ASM" -d /build/cls /build/Observe.java \
  && printf 'Premain-Class: de.antirat.sandbox.Observe\n' > /build/manifest.txt \
  && jar cfm /opt/sb/observe.jar /build/manifest.txt -C /build/cls . \
- && python3 /build/selftest/run.py "$ASM" /opt/sb/observe.jar
+ && python3 /build/selftest/run.py "$ASM" /opt/sb/observe.jar \
+ && (chmod -R a+rX /opt/mc/world-template 2>/dev/null || true)
 
 FROM ${JDK_IMAGE}
 RUN apt-get update && apt-get install -y --no-install-recommends \

@@ -264,7 +264,12 @@ def main() -> int:
     shutil.copytree(MC / "game-template", GAME, dirs_exist_ok=True)
     world = (MC / "world-template").is_dir() and env.get("SB_WORLD", "1") == "1"
     if world:
-        shutil.copytree(MC / "world-template", GAME / "saves" / "sandbox", dirs_exist_ok=True)
+        try:
+            shutil.copytree(MC / "world-template", GAME / "saves" / "sandbox", dirs_exist_ok=True)
+        except (OSError, shutil.Error) as ex:  # without the world the mod is still watched on the title screen
+            world = False
+            status["worldError"] = str(ex)[:300]
+            shutil.rmtree(GAME / "saves" / "sandbox", ignore_errors=True)
     status["world"] = world
     mods_dir = GAME / "mods"
     for extra in (MC / "extra-mods").glob("*.jar"):

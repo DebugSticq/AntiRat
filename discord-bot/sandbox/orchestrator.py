@@ -455,7 +455,8 @@ def runner_state(name: str, canaries: dict[str, str]) -> dict[str, Any]:
         text = (logs.stdout + logs.stderr)[-6000:]
         for secret in canaries.values():
             text = text.replace(secret, "•••")
-        out["log"] = [l[:300] for l in text.splitlines() if l.strip()][-40:]
+        out["log"] = [l[:300] for l in text.splitlines()
+                      if l.strip() and "Error loading config file" not in l][-40:]  # docker CLI noise
     except Exception as ex:
         out["error"] = f"could not inspect the runner: {ex}"[:300]
     return out
