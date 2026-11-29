@@ -20,6 +20,8 @@ import uuid
 import zipfile
 from pathlib import Path
 
+import decoys  # next to this file (/opt/sb)
+
 OUT = Path("/sb/out")
 GAME = Path("/sb/game")
 HOME = Path(os.environ.get("HOME", "/home/player"))
@@ -89,6 +91,14 @@ def _variants(base: Path, rel: list[str]) -> list[Path]:
     return out
 
 
+def decoy_values(env: dict[str, str]) -> dict[str, str]:
+    import secrets
+    return {"cookie": env.get("SB_COOKIE") or secrets.token_hex(24).upper(), "card": env.get("SB_CARD") or "4" + "".join(
+        secrets.choice("0123456789") for _ in range(15)), "walletkey": env.get("SB_WALLETKEY") or secrets.token_hex(32),
+            "image": env.get("SB_IMAGE") or "sbimg-" + secrets.token_hex(12), "steam": env.get("SB_STEAM") or secrets.token_hex(20),
+            "seed": env.get("SB_SEED", ""), "password": env.get("SB_PASSWORD", "")}
+
+
 def build_windows_home(env: dict[str, str], sqlite_logins: bytes) -> None:
     """Decoys at the places Windows stealers look (Discord, browsers, launchers, wallets), reached through the
     fake %APPDATA% / %LOCALAPPDATA% / user.home the observer shows to mods."""
@@ -133,6 +143,18 @@ def build_windows_home(env: dict[str, str], sqlite_logins: bytes) -> None:
         for target in _variants(base, rel):
             write(target, data)
     (local / "Temp").mkdir(parents=True, exist_ok=True)
+    # browsers (cookies, autofill, history, wallet extensions), wallets, pictures, Steam - see decoys.py.
+    # Steam lives in C:\\Program Files (x86)\\Steam: a relative path for Java on Linux, i.e. inside the game folder.
+    roots = {"roaming": roaming, "local": local, "home": WIN}
+
+    def put(root: str, parts: list[str], data: str | bytes) -> None:
+        if root == "steam":
+            base, rel = GAME / "C:", ["Program Files (x86)", "Steam", *parts]
+        else:
+            base, rel = roots[root], parts
+        for target in _variants(base, rel):
+            write(target, data)
+    decoys.build(put, decoy_values(env), windows=True)
 
 
 def build_home(env: dict[str, str]) -> None:
@@ -166,6 +188,7 @@ def build_home(env: dict[str, str]) -> None:
     write(HOME / ".ssh" / "id_ed25519", "-----BEGIN OPENSSH PRIVATE KEY-----\nY2FuYXJ5\n-----END OPENSSH PRIVATE KEY-----\n")
     write(HOME / "Documents" / "passwords.txt", f"minecraft: {user} / {pw}\n")
     write(HOME / ".bash_history", "ls\ncd Documents\n")
+    decoys.build(lambda root, parts, data: write(HOME.joinpath(*parts), data), decoy_values(env), windows=False)
     if env.get("SB_WINDOWS", "1") == "1":
         build_windows_home(env, logins)
 

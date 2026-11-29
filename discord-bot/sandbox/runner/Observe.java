@@ -93,7 +93,9 @@ public final class Observe {
     static final Pattern INTERESTING = Pattern.compile(
             "(?i)(discord|leveldb|Local Storage|Login Data|Cookies|Local State|logins\\.json|key4\\.db|signons|"
             + "\\.minecraft|launcher_|accounts\\.json|wallet|exodus|electrum|atomic|metamask|tdata|Telegram|\\.ssh|"
-            + "AppData|lunarclient|feather|PrismLauncher|MultiMC|essential|\\.config|passwords|Chrome|Edge|Brave|Opera|Firefox)");
+            + "AppData|lunarclient|feather|PrismLauncher|MultiMC|essential|\\.config|passwords|Chrome|Edge|Brave|Opera|Firefox|"
+            + "Steam|ssfn|loginusers|Pictures|Desktop|OneDrive|Documents|seed|Web Data|History|Extension|keystore|"
+            + "Bitcoin|Monero|Coinomi|Guarda|Armory|Wasabi|jaxx|Binance)");
 
     private static final Set<String> SEEN = ConcurrentHashMap.newKeySet();
     private static BufferedWriter out;
@@ -202,7 +204,7 @@ public final class Observe {
         if (e.getThread() != null && e.getThread().getJavaName() != null && e.getThread().getJavaName().startsWith("sandbox-")) return;
         boolean write = op.equals("write");
         if (!write && !(path.startsWith(HOME) || path.startsWith("/root") || path.startsWith("/etc/")
-                || path.startsWith(GAME + "/mods") || path.contains("\\"))) return;
+                || path.startsWith(GAME + "/mods") || path.contains("\\") || path.startsWith(GAME + "/C:"))) return;
         for (String n : NOISE) if (path.startsWith(n)) return;
         if (write && path.startsWith(GAME + "/") && !path.startsWith(GAME + "/mods")) {
             String rel = path.substring(GAME.length() + 1);
@@ -548,7 +550,8 @@ public final class Observe {
             case "COMPUTERNAME", "USERDOMAIN" -> "DESKTOP-7H2K9QX";
             case "OS" -> "Windows_NT";
             case "TEMP", "TMP" -> WIN_HOME + "/AppData/Local/Temp";
-            case "PROGRAMFILES" -> "C:\\Program Files";
+            case "PROGRAMFILES", "PROGRAMW6432" -> "C:\\Program Files";
+            case "PROGRAMFILES(X86)" -> "C:\\Program Files (x86)";
             case "SYSTEMROOT", "WINDIR" -> "C:\\Windows";
             case "PROCESSOR_ARCHITECTURE" -> "AMD64";
             default -> null;
@@ -578,7 +581,7 @@ public final class Observe {
         Map<String, String> m = new HashMap<>(System.getenv());
         if (WINDOWS) {
             for (String k : new String[]{"APPDATA", "LOCALAPPDATA", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "USERNAME",
-                    "COMPUTERNAME", "OS", "TEMP", "TMP", "PROGRAMFILES", "SYSTEMROOT", "PROCESSOR_ARCHITECTURE"}) {
+                    "COMPUTERNAME", "OS", "TEMP", "TMP", "PROGRAMFILES", "PROGRAMFILES(X86)", "SYSTEMROOT", "PROCESSOR_ARCHITECTURE"}) {
                 m.put(k, winEnv(k));
             }
         }

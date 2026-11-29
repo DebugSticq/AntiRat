@@ -49,7 +49,7 @@ DOCKER = os.environ.get("SANDBOX_DOCKER", "docker")
 MAX_EVENTS_BYTES = 20 * 1024 * 1024
 PREFIX = "antirat-sb-"
 # Bump when detection changes: cached results of older engines are not reused.
-ENGINE = "3"
+ENGINE = "4"
 BOOT_SECONDS = int(os.environ.get("SANDBOX_BOOT_SECONDS", "240"))
 
 # Hosts the game itself talks to (the decoy token going there is expected, not theft).
@@ -133,6 +133,11 @@ def make_canaries() -> dict[str, str]:
         "wallet seed": " ".join(random.choice(["apple", "river", "stone", "cloud", "piano", "tiger", "laser",
                                                "ocean", "candle", "maple", "rocket", "violet"]) for _ in range(12))
         + " " + secrets.token_hex(4),
+        "browser cookie": secrets.token_hex(24).upper(),
+        "credit card": "4" + "".join(random.choices(string.digits, k=15)),
+        "wallet private key": secrets.token_hex(32),
+        "seed phrase picture": "sbimg-" + secrets.token_hex(12),
+        "Steam login": secrets.token_hex(20),
     }
 
 
@@ -400,6 +405,9 @@ def run_sandbox(jar: Path, *, runtime: str = "runsc", seconds: int = 120, extra_
                "SB_WINDOWS": os.environ.get("SANDBOX_WINDOWS", "1"), "SB_WORLD": os.environ.get("SANDBOX_WORLD", "1"),
                "SB_DISCORD": canaries["Discord token"], "SB_PASSWORD": canaries["browser password"],
                "SB_REFRESH": canaries["launcher refresh token"], "SB_SEED": canaries["wallet seed"],
+               "SB_COOKIE": canaries["browser cookie"], "SB_CARD": canaries["credit card"],
+               "SB_WALLETKEY": canaries["wallet private key"], "SB_IMAGE": canaries["seed phrase picture"],
+               "SB_STEAM": canaries["Steam login"],
                "SB_USERNAME": "Player" + str(random.randint(100, 9999))}
         env_args = [x for k, v in env.items() for x in ("-e", f"{k}={v}")]
         # Own resolv.conf: every name is resolved by the sinkhole (bypasses Docker's embedded DNS completely).
@@ -597,7 +605,16 @@ SENSITIVE = [
     ("browser key", re.compile(r"Local State$", re.I)),
     ("Minecraft launcher accounts", re.compile(r"(launcher_accounts|launcher_profiles|accounts\.json|"
                                                r"microsoft_accounts)", re.I)),
-    ("crypto wallet", re.compile(r"(wallet|Exodus|electrum|Atomic|Guarda|Coinomi|MetaMask|nkbihfbeogaeaoehlefnkodbefgpgknn)", re.I)),
+    ("browser autofill / cards", re.compile(r"Web Data$|formhistory\.sqlite", re.I)),
+    ("browser history", re.compile(SEP + r"History$|places\.sqlite", re.I)),
+    ("wallet extension", re.compile(r"Local Extension Settings" + SEP + r"(nkbihfbeogaeaoehlefnkodbefgpgknn|bfnaelmomeimhlpmgjnjophhpkkoljpa|"
+                                    r"hnfanknocfeofbddgcijnmhnfnkdnaad|ibnejdfjmmkpcnlpebklmnkoeoihofec|fhbohimaelbohpjbbldcngcnapndodjp|"
+                                    r"fnjhmkhhmkbjkkabndcnnogagogbneec)", re.I)),
+    ("crypto wallet", re.compile(r"(wallet|Exodus|electrum|Atomic|Guarda|Coinomi|MetaMask|keystore|Armory|Monero|"
+                                 r"WalletWasabi|liberty\.jaxx|Binance|Bitcoin|Litecoin|Zcash|private_key)", re.I)),
+    ("Steam login", re.compile(r"Steam" + SEP + r"(config" + SEP + r"(loginusers|config)\.vdf|ssfn)", re.I)),
+    ("pictures / screenshots", re.compile(SEP + r"(Pictures|Desktop|OneDrive|Documents)" + SEP + r".*\.(png|jpe?g)$", re.I)),
+    ("seed phrase file", re.compile(r"seed\.txt$", re.I)),
     ("Telegram session", re.compile(r"TelegramDesktop|Telegram Desktop|tdata", re.I)),
     ("SSH keys", re.compile(SEP + r"\.ssh" + SEP, re.I)),
     ("system accounts", re.compile(r"^/etc/(passwd|shadow)$")),

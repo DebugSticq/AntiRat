@@ -29,7 +29,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
  && mkdir -p /sb/game /sb/out /sb/mods /sb/ca /sb/key /home/player && chown -R 10001:10001 /sb /home/player
 COPY --from=build /opt/mc /opt/mc
 COPY --from=build /opt/sb/observe.jar /opt/sb/observe.jar
-COPY launch.py /opt/sb/launch.py
+COPY launch.py decoys.py /opt/sb/
 USER 10001:10001
 WORKDIR /sb/game
 ENV HOME=/home/player

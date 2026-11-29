@@ -29,7 +29,10 @@ from sandbox import orchestrator, service, worker  # noqa: E402
 CANARIES = {"session token": "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ0ZXN0LXRva2VuLXNhbmRib3gifQ.c2lnbmF0dXJlLXNhbXBsZQ",
             "Discord token": "fake-discord-token-for-tests-only-0123456789",
             "browser password": "Canary-0123456789abcdef0123", "launcher refresh token": "M.C123_BAY.abcdefghijklmnop",
-            "wallet seed": "apple river stone cloud piano tiger laser ocean candle maple rocket violet 1a2b3c4d"}
+            "wallet seed": "apple river stone cloud piano tiger laser ocean candle maple rocket violet 1a2b3c4d",
+            "browser cookie": "C0FFEE0123456789ABCDEF0123456789ABCDEF0123456789",
+            "credit card": "4987654321098765", "wallet private key": "ab" * 32,
+            "seed phrase picture": "sbimg-0123456789abcdef01234567", "Steam login": "5737ea" + "1" * 34}
 
 
 def chain(events: list[dict], key: bytes | None) -> str:
@@ -125,6 +128,29 @@ class AnalysisTest(unittest.TestCase):
         self.assertTrue(r["token"]["sent"])
         self.assertEqual(r["verdict"], "malicious")
         self.assertTrue(any(e["t"] == 90.0 and e["kind"] == "theft" for e in r["timeline"]))
+
+    def test_stolen_decoy_files(self):
+        sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "sandbox" / "runner"))
+        import decoys
+        cookies = decoys.chrome_cookies(CANARIES["browser cookie"])
+        picture = decoys.png({"Description": CANARIES["seed phrase picture"]})
+        import io
+        import zipfile
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("Cookies", cookies)
+            z.writestr("seed.png", picture)
+            z.writestr("wallet.txt", CANARIES["wallet private key"])
+        sink = [{"type": "http", "method": "POST", "host": "transfer.sh", "path": "/loot.zip", "tag": "upload",
+                 "body": base64.b64encode(buf.getvalue()).decode(), "bodyLen": len(buf.getvalue()), "t": START + 95}]
+        r = self.report([
+            {"type": "probe", "op": "list", "path": "/home/player/win/AppData/Local/Google/Chrome/User Data/Default/Local Extension Settings/nkbihfbeogaeaoehlefnkodbefgpgknn",
+             "found": True, "by": "x.Y.z", "t": 90000},
+            {"type": "probe", "op": "exists", "path": "/sb/game/C:\\Program Files (x86)\\Steam\\config\\loginusers.vdf", "found": True, "by": "x.Y.z", "t": 90100}], sink)
+        whats = {c["what"] for c in r["canariesSent"]}
+        self.assertTrue({"browser cookie", "seed phrase picture", "wallet private key"} <= whats, whats)
+        self.assertEqual({p["what"] for p in r["probes"]}, {"wallet extension", "Steam login"})
+        self.assertEqual(r["verdict"], "malicious")
 
     def test_tampered_log(self):
         events = [{"type": "start", "epoch": int(START * 1000), "signed": True, "t": 0},

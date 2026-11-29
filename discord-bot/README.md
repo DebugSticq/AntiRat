@@ -137,6 +137,13 @@ Rats try not to be seen. The sandbox counters the usual tricks:
   `os.name=Windows 10`, `%APPDATA%`, `%LOCALAPPDATA%`, `%USERPROFILE%`, and a fake profile with decoys at the Windows
   locations of Discord, Chrome/Edge/Brave/Opera/Firefox, the launchers and wallets - also reachable when a rat glues
   paths together with backslashes.
+* **Lots of bait.** Besides Discord tokens and launcher accounts the profile holds real-looking browser databases
+  (cookies incl. a Roblox/Google/Twitch session, autofill with a credit card, history) for Chrome, Edge, Brave,
+  Vivaldi, Yandex, Opera and Firefox, wallet extensions (MetaMask, Phantom, Coinbase, TronLink, Binance, Ronin),
+  desktop wallets (Bitcoin Core, Litecoin, Zcash, Ethereum keystore, Exodus, Electrum, Atomic, Guarda, Jaxx,
+  Armory, Wasabi, Coinomi, Monero, Binance), "screenshots" of seed phrases on Desktop/Pictures/OneDrive and Steam
+  logins (`loginusers.vdf`, `config.vdf`, `ssfn`). Every decoy contains a canary of its own, so the report says
+  exactly what left the machine - even inside a zip or a picture.
 * **Looking counts too.** `exists`, `listFiles`, `Files.readAllBytes` and friends are logged even when the file is
   missing, so a mod searching for the Discord token store is reported although it found nothing.
 * **Failed program starts.** `powershell.exe`, `cmd.exe` or `java -jar` attempts are reported even though they fail
