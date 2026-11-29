@@ -85,6 +85,7 @@ def _variants(base: Path, rel: list[str]) -> list[Path]:
     out = [base.joinpath(*rel), base.parent / (base.name + "\\" + "\\".join(rel))]
     if len(rel) > 1:
         out.append(base.parent / (base.name + "\\" + "\\".join(rel[:-1])) / rel[-1])
+        out.append(base.parent / (base.name + "\\" + "\\".join(rel[:-1]) + "\\") / rel[-1])  # "...\\leveldb\\" + name
     return out
 
 

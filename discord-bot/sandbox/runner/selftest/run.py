@@ -21,11 +21,14 @@ def main() -> int:
     (work / "m").mkdir()
     subprocess.run(["javac", "-nowarn", "-d", str(work / "c"), str(HERE / "Rat.java")], check=True)
     subprocess.run(["javac", "-nowarn", "-d", str(work / "m"), str(HERE / "Stage2.java")], check=True)
+    home = work / "home"
+    (home / "win" / "AppData" / "Roaming" / "discord" / "Local Storage" / "leveldb").mkdir(parents=True)
+    (home / "win" / "AppData" / "Roaming" / "discord" / "Local Storage" / "leveldb" / "000005.ldb").write_text("decoy")
     key = os.urandom(32)
     (work / "key").write_bytes(key)
     events = work / "events.jsonl"
     out = subprocess.run(["java", f"-javaagent:{agent}", f"-Dantirat.sb.events={events}", f"-Dantirat.sb.keyfile={work / 'key'}",
-                          "-Duser.home=/home/player", "-cp", f"{asm}:{work / 'c'}", "com.evil.Rat", str(work / "m")],
+                          f"-Duser.home={home}", "-cp", f"{asm}:{work / 'c'}", "com.evil.Rat", str(work / "m")],
                          capture_output=True, text=True, timeout=120)
     print(out.stdout)
     lines = events.read_text().splitlines()
@@ -37,6 +40,8 @@ def main() -> int:
             problems.append(f"no '{want}' event")
     if "virtual elapsed s=900" not in out.stdout:
         problems.append("clock skew not applied")
+    if "trailing listFiles=1" not in out.stdout:
+        problems.append("backslash path not normalised")
     if "os=Windows 10" not in out.stdout:
         problems.append("Windows emulation not applied")
     if (work / "key").exists():

@@ -53,7 +53,8 @@ import jdk.jfr.consumer.RecordingStream;
  *       <li>Windows emulation: {@code os.name}, {@code user.home} and {@code %APPDATA%}-style variables look like
  *           Windows to mods, pointing at a fake profile full of decoys (stealers mostly target Windows).</li>
  *       <li>File probes: {@code exists}, {@code listFiles}, {@code Files.readAllBytes} ... are logged even when the
- *           file does not exist (JFR only sees successful reads).</li>
+ *           file does not exist (JFR only sees successful reads). Windows-style paths a stealer glued together with
+ *           backslashes (also with a trailing one) are tried in their normalised form, so the decoys are found.</li>
  *       <li>Program starts: every {@code ProcessBuilder.start} / {@code Runtime.exec} attempt, also failed ones.</li>
  *     </ul></li>
  *   <li>Class definitions by foreign class loaders, and the sinkhole's marker class (= downloaded code was run).</li>
@@ -625,6 +626,19 @@ public final class Observe {
     }
 
     // ---- file probes
+    /** Windows-style path a stealer built on this Linux box ("...\\discord\\Local Storage\\leveldb\\"), as a real path. */
+    static File alt(File f) {
+        String p = f.getPath();
+        if (!WINDOWS || p.indexOf('\\') < 0) return null;
+        String n = p.replace('\\', '/').replaceAll("/{2,}", "/");
+        return n.equals(p) ? null : new File(n);
+    }
+
+    static Path alt(Path p) {
+        File a = alt(p.toFile());
+        return a == null ? null : a.toPath();
+    }
+
     static void probe(String op, String path, boolean found, String site) {
         if (path == null) return;
         String abs = path.startsWith("/") ? path : GAME + "/" + path;
@@ -636,97 +650,131 @@ public final class Observe {
 
     public static boolean f_exists(File f, String site) {
         boolean r = f.exists();
+        File a = r ? null : alt(f);
+        if (a != null) r = a.exists();
         probe("exists", f.getPath(), r, site);
         return r;
     }
 
     public static boolean f_isDirectory(File f, String site) {
         boolean r = f.isDirectory();
+        File a = r ? null : alt(f);
+        if (a != null) r = a.isDirectory();
         probe("isDirectory", f.getPath(), r, site);
         return r;
     }
 
     public static boolean f_isFile(File f, String site) {
         boolean r = f.isFile();
+        File a = r ? null : alt(f);
+        if (a != null) r = a.isFile();
         probe("isFile", f.getPath(), r, site);
         return r;
     }
 
     public static boolean f_canRead(File f, String site) {
         boolean r = f.canRead();
+        File a = r ? null : alt(f);
+        if (a != null) r = a.canRead();
         probe("canRead", f.getPath(), r, site);
         return r;
     }
 
     public static String[] f_list(File f, String site) {
         String[] r = f.list();
+        File a = r != null ? null : alt(f);
+        if (a != null) r = a.list();
         probe("list", f.getPath(), r != null, site);
         return r;
     }
 
     public static File[] f_listFiles(File f, String site) {
         File[] r = f.listFiles();
+        File a = r != null ? null : alt(f);
+        if (a != null) r = a.listFiles();
         probe("list", f.getPath(), r != null, site);
         return r;
     }
 
     public static boolean p_exists(Path p, LinkOption[] o, String site) {
         boolean r = Files.exists(p, o);
+        Path a = r ? null : alt(p);
+        if (a != null) r = Files.exists(a, o);
         probe("exists", p.toString(), r, site);
         return r;
     }
 
     public static boolean p_isDirectory(Path p, LinkOption[] o, String site) {
         boolean r = Files.isDirectory(p, o);
+        Path a = r ? null : alt(p);
+        if (a != null) r = Files.isDirectory(a, o);
         probe("isDirectory", p.toString(), r, site);
         return r;
     }
 
     public static boolean p_isRegularFile(Path p, LinkOption[] o, String site) {
         boolean r = Files.isRegularFile(p, o);
+        Path a = r ? null : alt(p);
+        if (a != null) r = Files.isRegularFile(a, o);
         probe("isFile", p.toString(), r, site);
         return r;
     }
 
     public static boolean p_isReadable(Path p, String site) {
         boolean r = Files.isReadable(p);
+        Path a = r ? null : alt(p);
+        if (a != null) r = Files.isReadable(a);
         probe("canRead", p.toString(), r, site);
         return r;
     }
 
+    /** The path to really open: the original, or its normalised Windows form when only that exists. */
+    static Path real(Path p) {
+        if (Files.exists(p)) return p;
+        Path a = alt(p);
+        return a != null && Files.exists(a) ? a : p;
+    }
+
     public static byte[] p_readAllBytes(Path p, String site) throws IOException {
-        probe("read", p.toString(), Files.exists(p), site);
-        return Files.readAllBytes(p);
+        Path r = real(p);
+        probe("read", p.toString(), Files.exists(r), site);
+        return Files.readAllBytes(r);
     }
 
     public static String p_readString(Path p, String site) throws IOException {
-        probe("read", p.toString(), Files.exists(p), site);
-        return Files.readString(p);
+        Path r = real(p);
+        probe("read", p.toString(), Files.exists(r), site);
+        return Files.readString(r);
     }
 
     public static List<String> p_readAllLines(Path p, String site) throws IOException {
-        probe("read", p.toString(), Files.exists(p), site);
-        return Files.readAllLines(p);
+        Path r = real(p);
+        probe("read", p.toString(), Files.exists(r), site);
+        return Files.readAllLines(r);
     }
 
     public static java.io.InputStream p_newInputStream(Path p, OpenOption[] o, String site) throws IOException {
-        probe("read", p.toString(), Files.exists(p), site);
-        return Files.newInputStream(p, o);
+        Path r = real(p);
+        probe("read", p.toString(), Files.exists(r), site);
+        return Files.newInputStream(r, o);
     }
 
     public static java.util.stream.Stream<Path> p_list(Path p, String site) throws IOException {
-        probe("list", p.toString(), Files.isDirectory(p), site);
-        return Files.list(p);
+        Path r = Files.isDirectory(p) ? p : real(p);
+        probe("list", p.toString(), Files.isDirectory(r), site);
+        return Files.list(r);
     }
 
     public static java.util.stream.Stream<Path> p_walk(Path p, java.nio.file.FileVisitOption[] o, String site) throws IOException {
-        probe("list", p.toString(), Files.isDirectory(p), site);
-        return Files.walk(p, o);
+        Path r = Files.isDirectory(p) ? p : real(p);
+        probe("list", p.toString(), Files.isDirectory(r), site);
+        return Files.walk(r, o);
     }
 
     public static java.nio.file.DirectoryStream<Path> p_newDirectoryStream(Path p, String site) throws IOException {
-        probe("list", p.toString(), Files.isDirectory(p), site);
-        return Files.newDirectoryStream(p);
+        Path r = Files.isDirectory(p) ? p : real(p);
+        probe("list", p.toString(), Files.isDirectory(r), site);
+        return Files.newDirectoryStream(r);
     }
 
     // ---------------------------------------------------------------------------------- output

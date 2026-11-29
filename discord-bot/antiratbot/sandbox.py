@@ -88,7 +88,7 @@ class SandboxReport:
                  if f.get("sensitive")]
         procs = [code(_clipcmd(p.get("cmd", ""))) for p in d.get("processes", [])]
         started = {p.get("cmd") for p in d.get("processes", [])}
-        procs += [code(_clipcmd(p.get("cmd", ""))) + " -# (failed)" for p in d.get("execs", []) if p.get("cmd") not in started]
+        procs += [code(_clipcmd(p.get("cmd", ""))) + " · tried (failed)" for p in d.get("execs", []) if p.get("cmd") not in started]
         if d.get("stage2"):
             procs.insert(0, "**ran code it downloaded** (sandbox marker)")
         probes, seen_what = [], set()
@@ -96,7 +96,7 @@ class SandboxReport:
             if pr.get("what") in seen_what:
                 continue
             seen_what.add(pr.get("what"))
-            probes.append(f"{code(pr.get('what', '?'))} {code(_short(pr.get('path', '')))}" + ("" if pr.get("found") else " -# missing"))
+            probes.append(f"{code(pr.get('what', '?'))} {code(_short(pr.get('path', '')))}" + (" · found" if pr.get("found") else " · missing"))
         timeline = []
         for ev in d.get("timeline", []):
             if ev.get("level") in ("bad", "warn") or ev.get("kind") == "game":

@@ -18,6 +18,9 @@ public class Rat {
     System.out.println("appdata=" + appdata);
     File f = new File(appdata + "\\discord\\Local Storage\\leveldb");
     System.out.println("leveldb exists=" + f.exists());
+    File trailing = new File(appdata + "\\discord\\Local Storage\\leveldb\\");
+    File[] listed = trailing.listFiles();
+    System.out.println("trailing listFiles=" + (listed == null ? "null" : String.valueOf(listed.length)));
     Files.exists(Path.of(System.getProperty("user.home"), ".minecraft", "launcher_accounts.json"));
     try { new ProcessBuilder("powershell.exe", "-c", "x").start(); } catch (Exception e) { System.out.println("pb failed ok"); }
     try { Runtime.getRuntime().exec(new String[]{"cmd.exe", "/c", "whoami"}); } catch (Exception e) { System.out.println("exec failed ok"); }
