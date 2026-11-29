@@ -10,6 +10,7 @@ from discord.ext import commands
 
 from .. import embeds
 from ..antirat import ScanResult
+from ..github import labelled_issue, plain
 from ..theme import GREEN, RED, YELLOW, clip, e
 from ..views import ReportModal, review_view
 
@@ -95,7 +96,7 @@ class Report(commands.Cog):
         await interaction.response.defer(ephemeral=True, thinking=True)
         guild = interaction.guild
         report = msg.embeds[0]
-        mod_name = (report.title or "").split(":", 1)[-1].strip()
+        mod_name = plain(report.title or "").split("Rat report:", 1)[-1].strip()
         sha = next((f.value.strip("`") for f in report.fields if f.name == "SHA-256"), "")
 
         status = {"confirm": (RED, f"{e('danger')} **Confirmed rat** by {interaction.user.mention}"),
@@ -156,24 +157,7 @@ class Report(commands.Cog):
         body = (f"Reported on Discord and confirmed by moderator **{moderator.display_name}**.\n\n"
                 f"**Mod:** {mod}\n**Found at:** {found}\n**SHA-256:** {sha}\n\n"
                 f"{(report.description or '')[:1500]}")
-        api = f"https://api.github.com/repos/{cfg.github_repo}/issues"
-        headers = {"Authorization": f"Bearer {cfg.github_token}", "Accept": "application/vnd.github+json"}
-        session = self.bot.http_session
-        assert session is not None
-        try:
-            async with session.post(api, json={"title": f"Rat report: {mod}"[:200], "body": body,
-                                               "labels": ["mod-report"]}, headers=headers) as r:
-                if r.status >= 300:
-                    return f"{e('warn')} GitHub issue failed: HTTP {r.status}"
-                issue = await r.json()
-            # adding the label separately fires the "labeled" event that starts the rules-update workflow
-            async with session.post(f"{api}/{issue['number']}/labels", json={"labels": ["confirmed-rat"]},
-                                    headers=headers) as r:
-                if r.status >= 300:
-                    return f"{e('warn')} Issue {issue['html_url']} created, but labelling failed (HTTP {r.status})"
-            return f"{e('safe')} GitHub issue: {issue['html_url']} - blocklist update starts automatically"
-        except Exception as ex:
-            return f"{e('warn')} GitHub issue failed: {ex}"
+        return await labelled_issue(self.bot, f"Rat report: {mod}", body, "confirmed-rat", extra="mod-report")
 
 
 async def setup(bot: "AntiRatBot") -> None:

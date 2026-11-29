@@ -16,6 +16,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from .. import embeds
+from ..github import labelled_issue
 from ..theme import GREEN, RED, YELLOW, clip, code, e
 from ..views import review_request_view
 
@@ -65,23 +66,7 @@ class Verify(commands.Cog):
             return r.status, data
 
     async def _labelled_issue(self, title: str, body: str, label: str) -> str:
-        """Creates an issue, then adds the label separately - that fires the "labeled" event of the workflow."""
-        if not self.bot.cfg.github_token:
-            return (f"{e('warn')} No GitHub token configured - open an issue with the SHA-256 and label it "
-                    f"`{label}` yourself.")
-        try:
-            status, issue = await self._github("POST", "/issues", json={"title": title[:200], "body": body,
-                                                                          "labels": ["verify-request"]})
-            if status >= 300:
-                status, issue = await self._github("POST", "/issues", json={"title": title[:200], "body": body})
-            if status >= 300:
-                return f"{e('warn')} GitHub issue failed: HTTP {status}"
-            status, _ = await self._github("POST", f"/issues/{issue['number']}/labels", json={"labels": [label]})
-            if status >= 300:
-                return f"{e('warn')} Issue {issue['html_url']} created, but labelling failed (HTTP {status})"
-            return f"{e('safe')} GitHub: {issue['html_url']} - the rules update starts automatically"
-        except Exception as ex:
-            return f"{e('warn')} GitHub issue failed: {ex}"
+        return await labelled_issue(self.bot, title, body, label, extra="verify-request")
 
     # ------------------------------------------------------------------------------- /verify-request
     @app_commands.command(name="verify-request", description="Ask the AntiRat team to review a mod file "
