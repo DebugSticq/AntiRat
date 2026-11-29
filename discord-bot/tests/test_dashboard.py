@@ -202,6 +202,13 @@ class DashboardTest(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn(morsel.value, raw)
         self.assertNotIn("_hash", raw)
 
+    async def test_http_session_bound_to_ip(self):
+        await self.login()
+        for sess in self.d.sessions.values():
+            self.assertEqual(sess["ip"], "127.0.0.1")
+            sess["ip"] = "203.0.113.9"  # as if the cookie were used from another address
+        self.assertEqual((await self.client.get("/api/me")).status, 401)
+
     async def test_idle_timeout(self):
         await self.login()
         for s in self.d.sessions.values():

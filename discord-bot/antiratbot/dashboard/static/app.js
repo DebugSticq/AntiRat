@@ -412,7 +412,7 @@ async function boot() {
   $("#nav").classList.remove("hidden");
   if (state.me.insecure) {
     const b = $("#banner");
-    b.textContent = "This dashboard is served without HTTPS on a public address. Put it behind a TLS reverse proxy (DASHBOARD_URL=https://…) before using it over the internet.";
+    b.textContent = "Plain HTTP: your session only works from this IP address, but traffic is not encrypted. HTTPS (reverse proxy or DASHBOARD_TLS_CERT/KEY) is recommended.";
     b.classList.remove("hidden");
   }
   window.addEventListener("hashchange", route);

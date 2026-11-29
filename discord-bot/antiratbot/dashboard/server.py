@@ -11,7 +11,9 @@ Security model
   * Strict headers: CSP without inline scripts or third-party sources, no framing, no cross-site referrer, no caching; the referrer never leaves the site.
   * All rendering in the browser uses textContent (no HTML from data), and the API never returns request bodies or
     decoy secrets from the sandbox.
-  * Binds to 127.0.0.1 by default. Put it behind HTTPS (reverse proxy or DASHBOARD_TLS_CERT/KEY) before exposing it.
+  * Binds to 127.0.0.1 by default. HTTPS (reverse proxy or DASHBOARD_TLS_CERT/KEY) is recommended; plain HTTP works
+    too, and then sessions are bound to the IP address that signed in, so a cookie read on the way is useless
+    elsewhere. Over HTTP the login link and the dashboard data are still readable for anyone on the network path.
   * Login attempts are rate limited; logins, logouts and every action are written to an audit log.
 """
 from __future__ import annotations
@@ -140,6 +142,8 @@ class Dashboard:
         now = time.time()
         if not s:
             return None
+        if not self.secure and s.get("ip") and s["ip"] != (request.remote or ""):
+            return None  # plain HTTP: a copied cookie is useless from another address
         if now - s["created"] > ABSOLUTE or now - s["seen"] > IDLE:
             self.sessions.pop(h, None)
             self._save_sessions()
@@ -182,8 +186,8 @@ class Dashboard:
         await site.start()
         self.running = True
         if not self.secure and cfg.dashboard_bind not in ("127.0.0.1", "::1", "localhost"):
-            log.warning("Dashboard is reachable on %s:%d WITHOUT HTTPS - put it behind a TLS reverse proxy "
-                        "(and set DASHBOARD_URL=https://...) or use DASHBOARD_TLS_CERT/KEY.", cfg.dashboard_bind,
+            log.warning("Dashboard on %s:%d uses plain HTTP - sessions are bound to the client IP; HTTPS "
+                        "(reverse proxy or DASHBOARD_TLS_CERT/KEY) is still recommended.", cfg.dashboard_bind,
                         cfg.dashboard_port)
         log.info("Dashboard on %s (admins: %s)", self.base_url,
                  ", ".join(map(str, cfg.dashboard_admins)) or "bot owner")

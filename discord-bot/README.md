@@ -204,10 +204,11 @@ and for two minutes. Security:
 * sessions are kept on the server (only hashed), end after 2 h idle / 12 h total and can be revoked in *Audit*;
 * HttpOnly + SameSite=Strict cookie (Secure and `__Host-` on HTTPS), CSRF token + Origin check on every action,
   strict Content-Security-Policy, no framing, login attempts rate limited, every action in the audit log;
-* it listens on `127.0.0.1` by default. **Never expose it without HTTPS**: either a reverse proxy
+* it listens on `127.0.0.1` by default. On Pelican allocate a port to the bot server, set `DASHBOARD_BIND=0.0.0.0`,
+  `DASHBOARD_PORT` to it and `DASHBOARD_URL=http://<server-ip>:<port>`.
+* **plain HTTP works**; the session is then bound to the IP address you signed in from (a copied cookie is useless
+  elsewhere) and a banner reminds you that the traffic is not encrypted. HTTPS is recommended: a reverse proxy
   (Caddy: `dash.example.com { reverse_proxy 127.0.0.1:8080 }`), a Cloudflare Tunnel, or `DASHBOARD_TLS_CERT/KEY`.
-  On Pelican allocate a port to the bot server, set `DASHBOARD_BIND=0.0.0.0` and `DASHBOARD_PORT` to it.
-  The dashboard shows a warning banner when it is reachable without HTTPS.
 
 ## Files
 
