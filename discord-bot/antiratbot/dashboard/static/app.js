@@ -2,7 +2,7 @@
 // AntiRat admin dashboard. Everything is rendered with textContent - no HTML from data ever reaches the page.
 
 const $ = (sel) => document.querySelector(sel);
-const state = { me: null, tab: "overview", timer: null, history: { offset: 0, q: "", verdict: "" }, scans: { offset: 0, q: "", verdict: "" } };
+const state = { me: null, tab: "overview", timer: null, liveSig: "", history: { offset: 0, q: "", verdict: "" }, scans: { offset: 0, q: "", verdict: "" } };
 
 function h(tag, props, ...children) {
   const el = document.createElement(tag);
@@ -110,6 +110,7 @@ function route() {
   state.tab = ["overview", "live", "history", "scans", "audit"].includes(tab) ? tab : "overview";
   document.querySelectorAll("#nav a").forEach((a) => a.classList.toggle("active", a.dataset.tab === state.tab));
   closeDrawer();
+  state.liveSig = "";
   ({ overview: showOverview, live: showLive, history: showHistory, scans: showScans, audit: showAudit })[state.tab]();
 }
 
@@ -196,7 +197,7 @@ function liveCard(run) {
       h("span", { class: "muted", text: ready != null ? `observing ${dur(Math.max(0, live.elapsed - ready))} / ${dur(obs)}` : `booting ${dur(live.elapsed)}` }));
   }
   const log = (live.log || []).length ? h("details", { class: "log" }, h("summary", { text: "Game log (last lines)" }), h("pre", { text: live.log.join("\n") })) : null;
-  return h("section", { class: "card live" },
+  return h("section", { class: "card live", "data-run": run.id },
     h("div", { class: "live-head" },
       h("div", {}, h("h2", { text: run.file }), h("div", { class: "muted", text: who(run.requester) + " · " + run.sha256.slice(0, 16) + "…" })),
       h("div", { class: "right" }, h("span", { class: "pill live-pill", text: game.phase ? GAME[game.phase] || game.phase : run.phase }),
@@ -211,8 +212,21 @@ async function showLive() {
     let d;
     try { d = await api("/api/live"); } catch (e) { if (state.me) toast(e.message, true); return; }
     if (state.tab !== "live") return;
-    const keepScroll = new Map();
-    v.querySelectorAll(".feed").forEach((f, i) => keepScroll.set(i, f.scrollHeight - f.scrollTop - f.clientHeight < 30));
+    // Nothing new: leave the page alone (keeps text selection, open sections and scroll positions).
+    const sig = JSON.stringify([d.runs, d.queue, d.error]);
+    if (sig === state.liveSig && v.childElementCount) return;
+    state.liveSig = sig;
+    // Remember per run: open game log, scroll positions, whether the user was following the newest lines.
+    const atBottom = (el) => el.scrollHeight - el.scrollTop - el.clientHeight < 30;
+    const kept = new Map();
+    v.querySelectorAll("[data-run]").forEach((card) => {
+      const feed = card.querySelector(".feed"), det = card.querySelector("details.log"), pre = det && det.querySelector("pre");
+      kept.set(card.dataset.run, {
+        feedBottom: feed ? atBottom(feed) : true, feedTop: feed ? feed.scrollTop : 0,
+        logOpen: det ? det.open : false, logBottom: pre ? atBottom(pre) : true, logTop: pre ? pre.scrollTop : 0,
+      });
+    });
+    const pageY = window.scrollY;
     const runs = d.runs || [];
     const queue = d.queue || [];
     const waiting = queue.filter((j) => j.state === "waiting");
@@ -229,7 +243,16 @@ async function showLive() {
             h("td", { text: ago(j.queuedAt) }),
             h("td", { class: "right" }, h("button", { class: "ghost danger", type: "button", text: "Cancel", onclick: () => cancelJob(j) })))))) :
           empty("No runs waiting in the bot queue.")));
-    v.querySelectorAll(".feed").forEach((f, i) => { if (keepScroll.get(i) !== false) f.scrollTop = f.scrollHeight; });
+    v.querySelectorAll("[data-run]").forEach((card) => {
+      const k = kept.get(card.dataset.run);
+      const feed = card.querySelector(".feed"), det = card.querySelector("details.log"), pre = det && det.querySelector("pre");
+      if (feed) feed.scrollTop = !k || k.feedBottom ? feed.scrollHeight : k.feedTop;
+      if (det && k && k.logOpen) {
+        det.open = true;
+        if (pre) pre.scrollTop = k.logBottom ? pre.scrollHeight : k.logTop;
+      }
+    });
+    window.scrollTo(0, pageY);
     const n = runs.length;
     const c = $("#live-count");
     c.textContent = n;
