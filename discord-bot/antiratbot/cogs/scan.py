@@ -31,10 +31,19 @@ def is_jar(att: discord.Attachment) -> bool:
     return att.filename.lower().endswith(JAR_SUFFIXES)
 
 
+def scan_ctx(user: discord.abc.User | None, where: discord.abc.Messageable | discord.Guild | None, source: str) -> dict:
+    """Who scanned what where - stored in the scan history (dashboard) and passed to the sandbox worker."""
+    guild = where if isinstance(where, discord.Guild) else getattr(where, "guild", None)
+    return {"source": source, "user": str(user) if user else "", "user_id": user.id if user else "",
+            "guild": guild.name if guild else "DM", "guild_id": guild.id if guild else "",
+            "channel": getattr(where, "name", "") if not isinstance(where, discord.Guild) else ""}
+
+
 class Scan(commands.Cog):
     def __init__(self, bot: "AntiRatBot"):
         self.bot = bot
         self.cleanup.start()
+        bot.sandbox.handler = self
 
     def cog_unload(self) -> None:
         self.cleanup.cancel()
@@ -60,11 +69,11 @@ class Scan(commands.Cog):
         except OSError:
             return f"{sha[:12]}….jar"
 
-    async def scan_attachment(self, att: discord.Attachment) -> tuple[ScanResult, Path]:
+    async def scan_attachment(self, att: discord.Attachment, ctx: dict | None = None) -> tuple[ScanResult, Path]:
         path = await self.fetch(att)
-        return await self.scan_file(path, att.filename), path
+        return await self.scan_file(path, att.filename, ctx), path
 
-    async def scan_file(self, path: Path, filename: str) -> ScanResult:
+    async def scan_file(self, path: Path, filename: str, ctx: dict | None = None) -> ScanResult:
         """Static scan + VirusTotal hash lookup + statistics (used for uploads and links)."""
         result = await self.bot.scanner.scan(path)
         result.file = filename
@@ -76,6 +85,10 @@ class Scan(commands.Cog):
             s.incr("stats", "rats")
         elif result.verdict == "suspicious":
             s.incr("stats", "suspicious")
+        try:
+            self.bot.scanlog.record(result, ctx)
+        except OSError as ex:
+            log.warning("scan history not written: %s", ex)
         return result
 
     def store_name(self, sha: str, name: str) -> None:
@@ -108,7 +121,7 @@ class Scan(commands.Cog):
             return
         await interaction.response.defer(ephemeral=private, thinking=True)
         try:
-            result, path = await self.scan_attachment(file)
+            result, path = await self.scan_attachment(file, scan_ctx(interaction.user, interaction.channel, "/scan"))
         except Exception as ex:
             await interaction.followup.send(embed=embeds.scan_error_embed(file.filename, str(ex)), ephemeral=private)
             return
@@ -119,7 +132,8 @@ class Scan(commands.Cog):
             view=scan_view(result.sha256, self.bot.sandbox.enabled and not auto,
                            community=self.bot.community_link(interaction.guild)), ephemeral=private, wait=True)
         if auto:
-            await self.enqueue(path, result.name or file.filename, interaction.user, msg.channel, reply_to=msg)
+            await self.enqueue(path, result.name or file.filename, interaction.user, msg.channel, reply_to=msg,
+                               source="/scan (auto)")
         if self.dangerous(result) and interaction.guild:
             await self.bot.log_to(interaction.guild, "modlog", embeds.log_embed(
                 f"{e('danger')} Dangerous jar scanned", f"{interaction.user.mention} scanned **{file.filename}** "
@@ -150,7 +164,7 @@ class Scan(commands.Cog):
         msg = await interaction.followup.send(embed=embeds.sandbox_queued_embed(file.filename,
                                                                                 self.bot.sandbox.position() + 1),
                                               wait=True)
-        await self.enqueue(path, file.filename, interaction.user, msg.channel, status=msg)
+        await self.enqueue(path, file.filename, interaction.user, msg.channel, status=msg, source="/sandbox")
 
     async def sandbox_button(self, interaction: discord.Interaction, sha: str) -> None:
         if not self.bot.sandbox.enabled:
@@ -170,47 +184,72 @@ class Scan(commands.Cog):
         await interaction.response.send_message(embed=embeds.sandbox_queued_embed(name,
                                                                                   self.bot.sandbox.position() + 1))
         status = await interaction.original_response()
-        await self.enqueue(path, name, interaction.user, status.channel, status=status)
+        await self.enqueue(path, name, interaction.user, status.channel, status=status, source="button")
 
     # ---------------------------------------------------------------------------------- sandbox
     async def enqueue(self, path: Path, display: str, user: discord.abc.User, channel, *, status=None,
-                      reply_to: discord.Message | None = None) -> None:
+                      reply_to: discord.Message | None = None, source: str = "", fresh: bool = False) -> Job:
+        """Queues a sandbox run. The job only keeps ids, so it survives a restart and its message can still be
+        updated hours later (interaction tokens expire after 15 minutes, channel messages do not)."""
+        guild = getattr(channel, "guild", None)
+        ctx = scan_ctx(user, channel, source)
+        requester = {"user": ctx["user"], "userId": str(user.id), "guild": ctx["guild"], "guildId": str(ctx["guild_id"]),
+                     "channel": ctx["channel"], "source": source}
+        return await self.bot.sandbox.submit(path, user.id, display, channel_id=channel.id,
+                                             status_id=status.id if status is not None else None,
+                                             reply_to_id=reply_to.id if reply_to is not None else None,
+                                             guild_id=guild.id if guild else None, requester=requester, fresh=fresh)
+
+    async def _channel(self, job: Job):
+        if job.channel_id is None:
+            return None
+        ch = self.bot.get_channel(job.channel_id)
+        if ch is None:
+            try:
+                ch = await self.bot.fetch_channel(job.channel_id)
+            except discord.HTTPException:
+                return None
+        return ch
+
+    async def job_started(self, job: Job) -> None:
         bot = self.bot
-        holder: dict[str, discord.Message | None] = {"status": status}
-
-        async def on_start() -> None:
-            st = holder["status"]
-            em = discord.Embed(colour=0x2B2D31, title=f"{e('sandbox')}  Sandbox running…",
-                               description=f"**{display}** is starting in the isolated instance.\n"
-                                           f"-# Up to {bot.cfg.sandbox_seconds}s · no internet · decoy token")
-            try:
-                if st is not None:
-                    await st.edit(embed=em)
-                elif reply_to is not None:
-                    holder["status"] = await reply_to.reply(embed=em, mention_author=False)
-                else:
-                    holder["status"] = await channel.send(embed=em)
-            except discord.HTTPException:
-                pass
-
-        async def on_done(rep: SandboxReport | None, error: str | None) -> None:
-            st = holder["status"]
-            if rep is None:
-                em = embeds.scan_error_embed(display, f"Sandbox failed: {error}")
+        ch = await self._channel(job)
+        if ch is None:
+            return
+        em = discord.Embed(colour=0x2B2D31, title=f"{e('sandbox')}  Sandbox running…",
+                           description=f"**{job.display}** is starting in the isolated instance.\n"
+                                       f"-# Joins a world, then {bot.cfg.sandbox_seconds}s in-game · no internet · decoy token")
+        try:
+            if job.status_id:
+                await ch.get_partial_message(job.status_id).edit(embed=em)
+            elif job.reply_to_id:
+                msg = await ch.get_partial_message(job.reply_to_id).reply(embed=em, mention_author=False)
+                bot.sandbox.set_status_message(job.id, msg.id)
             else:
-                em = embeds.sandbox_embed(rep, bot.user)
-            try:
-                if st is not None:
-                    await st.edit(embed=em, content=user.mention if rep and rep.verdict == "malicious" else None)
-                else:
-                    await channel.send(embed=em)
-            except discord.HTTPException:
-                pass
-            guild = getattr(channel, "guild", None)
-            if rep is not None:
-                await bot.log_to(guild, "sandbox_log", embeds.sandbox_embed(rep, bot.user, full=True))
+                msg = await ch.send(embed=em)
+                bot.sandbox.set_status_message(job.id, msg.id)
+        except discord.HTTPException:
+            pass
 
-        await bot.sandbox.submit(Job(path, user.id, display, on_start, on_done), bot.is_staff(user))
+    async def job_done(self, job: Job, rep: SandboxReport | None, error: str | None) -> None:
+        bot = self.bot
+        ch = await self._channel(job)
+        em = embeds.scan_error_embed(job.display, f"Sandbox failed: {error}") if rep is None else embeds.sandbox_embed(rep, bot.user)
+        content = f"<@{job.user_id}>" if rep is not None and rep.verdict == "malicious" else None
+        if ch is not None:
+            try:
+                if job.status_id:
+                    await ch.get_partial_message(job.status_id).edit(embed=em, content=content)
+                else:
+                    await ch.send(embed=em, content=content)
+            except discord.HTTPException:
+                try:
+                    await ch.send(embed=em, content=content)
+                except discord.HTTPException:
+                    pass
+        guild = bot.get_guild(job.guild_id) if job.guild_id else None
+        if rep is not None:
+            await bot.log_to(guild, "sandbox_log", embeds.sandbox_embed(rep, bot.user, full=True))
 
     # ------------------------------------------------------------------------------ auto-scan
     @commands.Cog.listener()
@@ -225,7 +264,7 @@ class Scan(commands.Cog):
         for att in jars[:3]:
             try:
                 async with message.channel.typing():
-                    result, path = await self.scan_attachment(att)
+                    result, path = await self.scan_attachment(att, scan_ctx(message.author, message.channel, "upload"))
             except Exception as ex:
                 if in_scan_channel:
                     await message.reply(embed=embeds.scan_error_embed(att.filename, str(ex)), mention_author=False)
@@ -253,7 +292,8 @@ class Scan(commands.Cog):
             else:
                 out = await message.reply(embed=em, view=view, mention_author=False)
             if auto:
-                await self.enqueue(path, result.name or att.filename, message.author, message.channel, reply_to=out)
+                await self.enqueue(path, result.name or att.filename, message.author, message.channel, reply_to=out,
+                                   source="upload (auto)")
 
     # -------------------------------------------------------------------------------- cleanup
     @tasks.loop(minutes=20)

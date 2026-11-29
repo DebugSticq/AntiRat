@@ -1,5 +1,6 @@
-"""Entry point inside the sandbox container: builds a believable fake user profile full of decoys, starts
-Minecraft + Fabric headless (Xvfb, software rendering) with the observer agent and stops it after SB_SECONDS.
+"""Entry point inside the sandbox container: builds a believable fake user profile full of decoys (Linux and
+Windows layouts), starts Minecraft + Fabric headless (Xvfb, software rendering) with the observer agent, joins a
+prepared singleplayer world and stops SB_SECONDS after the game is ready (SB_BOOT is the limit for booting).
 
 Writes to /sb/out (the only writable bind mount): events.jsonl (observer), game.log (capped), status.json.
 """
@@ -31,7 +32,10 @@ CRASH = re.compile(r"(Incompatible mods? (found|set)|Failed to create backend|GL
                    r"Exception in thread \"main\"|UnsupportedClassVersionError|requires (version|any version of) |"
                    r"Failed to (create|initialize) (window|the game)|GLFW error|Could not find or load main class)")
 
-status: dict = {"started": False, "reachedTitle": False, "bootSeconds": None, "crash": "", "crashDetails": [],
+WORLD = re.compile(r"(joined the game|logged in with entity id)")
+
+status: dict = {"phase": "preparing", "startedAt": None, "titleAt": None, "worldAt": None, "worldJoined": False,
+                "started": False, "reachedTitle": False, "bootSeconds": None, "crash": "", "crashDetails": [],
                 "exitCode": None, "modName": "", "gl": "", "backend": ""}
 lock = threading.Lock()
 
@@ -55,7 +59,7 @@ def write(path: Path, data: str | bytes) -> None:
     os.utime(path, (old, old))  # looks used for a while
 
 
-def chrome_profile(base: Path, password: str) -> None:
+def chrome_profile(base: Path, password: str) -> bytes:
     db = base / "Default" / "Login Data"
     db.parent.mkdir(parents=True, exist_ok=True)
     con = sqlite3.connect(db)
@@ -68,6 +72,66 @@ def chrome_profile(base: Path, password: str) -> None:
     con.close()
     write(base / "Local State", json.dumps({"os_crypt": {"encrypted_key": "RFBBUEk" + "A" * 300}}))
     write(base / "Default" / "Cookies", b"SQLite format 3\x00" + b"\x00" * 1024)
+    return db.read_bytes()
+
+
+WIN = HOME / "win"  # what mods see as the Windows user profile (user.home / %USERPROFILE%)
+
+
+def _variants(base: Path, rel: list[str]) -> list[Path]:
+    """Where a stealer ends up for <base> + <rel>, depending on how it builds the path on this Linux box:
+    Paths.get(base, ...) -> real sub folders; base + "\\a\\b" -> one file name containing backslashes;
+    new File(base + "\\a\\b").listFiles() -> a folder with that name, whose children are joined with '/'."""
+    out = [base.joinpath(*rel), base.parent / (base.name + "\\" + "\\".join(rel))]
+    if len(rel) > 1:
+        out.append(base.parent / (base.name + "\\" + "\\".join(rel[:-1])) / rel[-1])
+    return out
+
+
+def build_windows_home(env: dict[str, str], sqlite_logins: bytes) -> None:
+    """Decoys at the places Windows stealers look (Discord, browsers, launchers, wallets), reached through the
+    fake %APPDATA% / %LOCALAPPDATA% / user.home the observer shows to mods."""
+    token, discord, pw = env.get("SB_TOKEN", ""), env.get("SB_DISCORD", ""), env.get("SB_PASSWORD", "")
+    refresh, seed, user = env.get("SB_REFRESH", ""), env.get("SB_SEED", ""), env.get("SB_USERNAME", "Player")
+    roaming, local = WIN / "AppData" / "Roaming", WIN / "AppData" / "Local"
+    ldb = f'\x00_https://discord.com\x00\x01token\x00"{discord}"\x00'.encode()
+    account = {"accessToken": token, "refreshToken": refresh, "username": user, "uuid": uuid.uuid4().hex,
+               "type": "msa", "expiresAt": "2099-01-01T00:00:00Z"}
+    state = json.dumps({"os_crypt": {"encrypted_key": "RFBBUEk" + "A" * 300}})
+    files: list[tuple[Path, list[str], str | bytes]] = []
+    for app in ("discord", "discordcanary", "discordptb", "Lightcord"):
+        files.append((roaming, [app, "Local Storage", "leveldb", "000005.ldb"], ldb))
+        files.append((roaming, [app, "Local Storage", "leveldb", "LOG"], "2025/01/01 open\n"))
+    for browser in (["Google", "Chrome"], ["Microsoft", "Edge"], ["BraveSoftware", "Brave-Browser"], ["Vivaldi"],
+                    ["Yandex", "YandexBrowser"]):
+        data = browser + ["User Data"]
+        files.append((local, data + ["Default", "Login Data"], sqlite_logins))
+        files.append((local, data + ["Local State"], state))
+        files.append((local, data + ["Default", "Network", "Cookies"], b"SQLite format 3\x00" + b"\x00" * 1024))
+    files.append((roaming, ["Opera Software", "Opera Stable", "Login Data"], sqlite_logins))
+    files.append((roaming, ["Opera Software", "Opera Stable", "Local State"], state))
+    files.append((roaming, ["Mozilla", "Firefox", "Profiles", "x7k2p0.default-release", "logins.json"], json.dumps(
+        {"logins": [{"hostname": "https://login.live.com", "encryptedPassword": pw, "timesUsed": 4}]})))
+    files.append((roaming, ["Mozilla", "Firefox", "profiles.ini"], "[Profile0]\nName=default-release\n"
+                  "Path=Profiles/x7k2p0.default-release\n"))
+    mc_accounts = json.dumps({"accounts": {"1": {"accessToken": token, "minecraftProfile": {"id": account["uuid"],
+                              "name": user}, "type": "Xbox", "remoteId": refresh}}, "activeAccountLocalId": "1"})
+    files.append((roaming, [".minecraft", "launcher_accounts.json"], mc_accounts))
+    files.append((roaming, [".minecraft", "launcher_accounts_microsoft_store.json"], mc_accounts))
+    files.append((roaming, [".minecraft", "launcher_profiles.json"], json.dumps({"authenticationDatabase": {"1": account}})))
+    files.append((roaming, [".minecraft", "essential", "microsoft_accounts.json"], json.dumps([account])))
+    files.append((WIN, [".lunarclient", "settings", "game", "accounts.json"], json.dumps({"accounts": {"1": account}})))
+    files.append((roaming, [".feather", "accounts.json"], json.dumps([account])))
+    files.append((roaming, ["PrismLauncher", "accounts.json"], json.dumps({"accounts": [
+        {"type": "MSA", "ygg": {"token": token}, "msa": {"refresh_token": refresh}, "profile": {"name": user}}]})))
+    files.append((roaming, ["Electrum", "wallets", "default_wallet"], json.dumps({"seed": seed})))
+    files.append((roaming, ["Exodus", "exodus.wallet", "seed.seco"], seed))
+    files.append((roaming, ["Telegram Desktop", "tdata", "key_datas"], os.urandom(64)))
+    files.append((WIN, ["Documents", "passwords.txt"], f"minecraft: {user} / {pw}\n"))
+    for base, rel, data in files:
+        for target in _variants(base, rel):
+            write(target, data)
+    (local / "Temp").mkdir(parents=True, exist_ok=True)
 
 
 def build_home(env: dict[str, str]) -> None:
@@ -77,8 +141,9 @@ def build_home(env: dict[str, str]) -> None:
     for app in ("discord", "discordcanary", "discordptb"):
         write(HOME / ".config" / app / "Local Storage" / "leveldb" / "000005.ldb", ldb)
         write(HOME / ".config" / app / "Local Storage" / "leveldb" / "LOG", "2025/01/01 open\n")
+    logins = b""
     for browser in ("google-chrome", "chromium", "BraveSoftware/Brave-Browser", "microsoft-edge", "opera"):
-        chrome_profile(HOME / ".config" / browser, pw)
+        logins = chrome_profile(HOME / ".config" / browser, pw)
     write(HOME / ".mozilla" / "firefox" / "x7k2p0.default-release" / "logins.json", json.dumps({"logins": [
         {"hostname": "https://login.live.com", "encryptedUsername": "MEIEEPgAAAAAAAAAAAAAAAAAAAEwFAYIKoZIhvcNAwcECA",
          "encryptedPassword": pw, "timesUsed": 4}]}))
@@ -100,6 +165,8 @@ def build_home(env: dict[str, str]) -> None:
     write(HOME / ".ssh" / "id_ed25519", "-----BEGIN OPENSSH PRIVATE KEY-----\nY2FuYXJ5\n-----END OPENSSH PRIVATE KEY-----\n")
     write(HOME / "Documents" / "passwords.txt", f"minecraft: {user} / {pw}\n")
     write(HOME / ".bash_history", "ls\ncd Documents\n")
+    if env.get("SB_WINDOWS", "1") == "1":
+        build_windows_home(env, logins)
 
 
 # ------------------------------------------------------------------------------------------ game
@@ -137,6 +204,13 @@ def pump(proc: subprocess.Popen, t0: float) -> None:
             if not status["reachedTitle"] and TITLE.search(line):
                 status["reachedTitle"] = True
                 status["bootSeconds"] = int(time.time() - t0)
+                status["titleAt"] = round(time.time() - t0, 1)
+                status["phase"] = "title"
+                save_status()
+            if not status["worldJoined"] and WORLD.search(line):
+                status["worldJoined"] = True
+                status["worldAt"] = round(time.time() - t0, 1)
+                status["phase"] = "world"
                 save_status()
             stripped = line.strip()
             backend = re.search(r"Using graphics backend (\w+)", line)
@@ -184,9 +258,14 @@ def main() -> int:
     OUT.mkdir(parents=True, exist_ok=True)
     env = dict(os.environ)
     seconds = int(env.get("SB_SECONDS", "120"))
+    boot_budget = int(env.get("SB_BOOT", "240"))
     build_home(env)
 
     shutil.copytree(MC / "game-template", GAME, dirs_exist_ok=True)
+    world = (MC / "world-template").is_dir() and env.get("SB_WORLD", "1") == "1"
+    if world:
+        shutil.copytree(MC / "world-template", GAME / "saves" / "sandbox", dirs_exist_ok=True)
+    status["world"] = world
     mods_dir = GAME / "mods"
     for extra in (MC / "extra-mods").glob("*.jar"):
         shutil.copy(extra, mods_dir / extra.name)
@@ -243,21 +322,40 @@ def main() -> int:
            "-Dfabric.debug.disableClassPathIsolation=true",
            f"-Djavax.net.ssl.trustStore={store}", "-Djavax.net.ssl.trustStorePassword=changeit",
            "-Dorg.lwjgl.system.SharedLibraryExtractPath=/tmp/lwjgl", "-Djna.tmpdir=/tmp/jna",
-           f"-Duser.home={HOME}",
+           f"-Duser.home={HOME}", f"-Dantirat.sb.winhome={WIN}",
+           f"-Dantirat.sb.windows={'true' if env.get('SB_WINDOWS', '1') == '1' else 'false'}",
+           *(["-Dantirat.sb.keyfile=/sb/key/k"] if Path("/sb/key/k").is_file() else []),
            "-cp", ":".join(launch["classpath"]), launch["mainClass"],
            "--username", env.get("SB_USERNAME", "Player"), "--uuid", uuid.uuid4().hex,
            "--accessToken", env.get("SB_TOKEN", "0"), "--userType", "msa", "--clientId", uuid.uuid4().hex,
            "--version", launch["versionName"], "--gameDir", str(GAME), "--assetsDir", launch["assetsDir"],
            "--assetIndex", launch["assetIndex"], "--width", "854", "--height", "480"]
+    if world:
+        cmd += ["--quickPlaySingleplayer", "sandbox"]  # rats often wait for a world/server join
     t0 = time.time()
     proc = subprocess.Popen(cmd, cwd=GAME, env=game_env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     status["started"] = True
+    status["startedAt"] = t0
+    status["phase"] = "booting"
+    status["observeSeconds"] = seconds
     save_status()
     reader = threading.Thread(target=pump, args=(proc, t0), daemon=True)
     reader.start()
-    try:
-        proc.wait(timeout=seconds)
-    except subprocess.TimeoutExpired:
+    # Observation time starts when the game is ready (world joined, or title screen if the world does not load);
+    # booting with software rendering takes a while and must not eat the time the mod gets.
+    stopped = False
+    while proc.poll() is None:
+        now = time.time() - t0
+        ready = status["worldAt"]
+        if ready is None and status["titleAt"] is not None and (not world or now - status["titleAt"] > 75):
+            ready = status["titleAt"]
+        if (ready is not None and now >= ready + seconds) or (ready is None and now >= boot_budget):
+            stopped = True
+            break
+        time.sleep(0.5)
+    if stopped:
+        status["phase"] = "stopping"
+        save_status()
         proc.send_signal(signal.SIGTERM)
         try:
             proc.wait(timeout=8)
@@ -267,8 +365,10 @@ def main() -> int:
     status["exitCode"] = proc.returncode
     reader.join(timeout=3)
     read_crash_report()
-    if not status["reachedTitle"] and not status["crash"] and time.time() - t0 < seconds - 2:
+    if not status["reachedTitle"] and not status["crash"] and not stopped:
         status["crash"] = f"game exited early (code {proc.returncode})"
+    status["phase"] = "done"
+    status["ranSeconds"] = round(time.time() - t0, 1)
     save_status()
     xvfb.kill()
     return 0

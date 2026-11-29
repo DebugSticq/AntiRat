@@ -206,8 +206,10 @@ Everything is also written to `logs/antirat.log`.
 Join us: **https://discord.gg/ySzwkwPMbE**
 
 [`discord-bot/`](discord-bot/) contains the community bot: `/scan` with this scanner, an isolated offline Minecraft
-sandbox for suspicious mods, `/hash`, `/report` (confirmed rats go to the blocklist), `/verify-request` (reviews),
-and `/setup`, which builds the whole server. It can also be added to other servers (public mode). Runs on Pelican;
+sandbox for suspicious mods (joins a world, skips time bombs, shows mods a Windows profile full of decoys, signed
+observer log, cached results, parallel runs), `/hash`, `/report` (confirmed rats go to the blocklist),
+`/verify-request` (reviews), `/setup`, which builds the whole server, and an admin dashboard with live sandbox runs,
+reports and the scan history (`/dashboard`). It can also be added to other servers (public mode). Runs on Pelican;
 see its README.
 
 The scanner jar has a machine-readable mode for tools like the bot:

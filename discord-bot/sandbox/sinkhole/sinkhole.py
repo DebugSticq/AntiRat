@@ -3,7 +3,8 @@
 Runs in its own container on an internal Docker network (no route to the real internet). Every DNS name resolves
 to this container; HTTP/HTTPS requests are answered with harmless fake responses and logged (method, host, path,
 headers, body). HTTPS uses a throw-away CA created for this one run, which only the sandboxed game trusts.
-Nothing is ever forwarded anywhere, and no file is ever served for download.
+Nothing is ever forwarded anywhere. The only file ever served is an empty marker jar for *.jar downloads, so the
+sandbox can tell whether a mod runs code it downloads.
 
 Log: one JSON object per line in $SB_LOG (default /log/sinkhole.jsonl).
 """
@@ -193,7 +194,43 @@ def tag_for(host: str, path: str) -> str:
     return ""
 
 
+def marker_class() -> bytes:
+    """Class file of de.antirat.sbmarker.Stage2: an empty class with an empty main(). It does nothing at all;
+    the observer only watches for its name. If it shows up in the game, the mod ran code it downloaded."""
+    def utf8(s: str) -> bytes:
+        b = s.encode()
+        return b"\x01" + struct.pack(">H", len(b)) + b
+    cp = [utf8("de/antirat/sbmarker/Stage2"), b"\x07" + struct.pack(">H", 1), utf8("java/lang/Object"),
+          b"\x07" + struct.pack(">H", 3), utf8("<init>"), utf8("()V"), b"\x0c" + struct.pack(">HH", 5, 6),
+          b"\x0a" + struct.pack(">HH", 4, 7), utf8("Code"), utf8("main"), utf8("([Ljava/lang/String;)V")]
+    init_code = bytes([0x2a, 0xb7, 0x00, 0x08, 0xb1])
+    main_code = bytes([0xb1])
+
+    def method(access: int, name: int, desc: int, stack: int, code: bytes) -> bytes:
+        attr = struct.pack(">HHI", stack, 1, len(code)) + code + struct.pack(">HH", 0, 0)
+        return struct.pack(">HHHH", access, name, desc, 1) + struct.pack(">HI", 9, len(attr)) + attr
+    return (b"\xca\xfe\xba\xbe" + struct.pack(">HHH", 0, 52, len(cp) + 1) + b"".join(cp)
+            + struct.pack(">HHHHH", 0x0021, 2, 4, 0, 0) + struct.pack(">H", 2)
+            + method(0x0001, 5, 6, 1, init_code) + method(0x0009, 10, 11, 0, main_code) + struct.pack(">H", 0))
+
+
+def marker_jar() -> bytes:
+    import io
+    import zipfile
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("META-INF/MANIFEST.MF", "Manifest-Version: 1.0\nMain-Class: de.antirat.sbmarker.Stage2\n\n")
+        z.writestr("de/antirat/sbmarker/Stage2.class", marker_class())
+    return buf.getvalue()
+
+
+MARKER_JAR = marker_jar()
+JAR_PATH = re.compile(r"\.jar(\?|#|$)", re.I)
+
+
 def fake_response(method: str, host: str, path: str, tag: str) -> tuple[int, str, bytes]:
+    if method == "GET" and JAR_PATH.search(path or ""):
+        return 200, "application/java-archive", MARKER_JAR  # harmless marker: shows whether downloaded code runs
     if method == "GET" and DOWNLOAD.search(path or ""):
         return 404, "text/plain", b"not found"
     if tag == "webhook":

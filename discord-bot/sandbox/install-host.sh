@@ -89,9 +89,15 @@ if [[ ! -f $ENV_FILE ]]; then
       -e "s|^SANDBOX_ALLOW=.*|SANDBOX_ALLOW=$NETWORK,127.0.0.1/32|" "$DEST/sandbox/antirat-sandbox.env.example" > $ENV_FILE
   chmod 600 $ENV_FILE
 fi
+# keep existing settings, add options introduced by newer versions
+while IFS= read -r line; do
+  key="${line%%=*}"
+  [[ "$line" =~ ^[A-Z_]+= ]] && ! grep -q "^$key=" $ENV_FILE && echo "$line" >> $ENV_FILE
+done < "$DEST/sandbox/antirat-sandbox.env.example"
 cp "$DEST/sandbox/antirat-sandbox.service" /etc/systemd/system/
 systemctl daemon-reload
-systemctl enable --now antirat-sandbox.service
+systemctl enable antirat-sandbox.service
+systemctl restart antirat-sandbox.service
 if command -v ufw >/dev/null && ufw status | grep -q "Status: active"; then
   ufw allow from "$NETWORK" to "$GATEWAY" port "$(grep -E '^SANDBOX_PORT=' $ENV_FILE | cut -d= -f2)" proto tcp >/dev/null
 fi

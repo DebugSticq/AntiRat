@@ -9,12 +9,19 @@ Isolation (every run is a fresh set of throw-away containers):
   * No secrets: the bot token and anything else from the host never enter the containers. All "secrets" inside
     are random decoys created for this run.
 
+Detection (see runner/Observe.java and runner/launch.py): the game joins a prepared world, time bombs are skipped,
+mods see a Windows profile full of decoys, file probes and failed program starts are logged, and the observer log is
+HMAC-chained with a key the mod never sees. The sinkhole capture (network) remains the ground truth.
+
 CLI for testing on the server:   python -m sandbox.orchestrator path/to/mod.jar [--runtime runc] [--seconds 90]
 """
 from __future__ import annotations
 
 import base64
 import datetime
+import gzip
+import hmac
+import zlib
 import hashlib
 import io
 import ipaddress
@@ -41,6 +48,9 @@ SINKHOLE_IMAGE = os.environ.get("SANDBOX_SINKHOLE_IMAGE", "antirat-sandbox-sinkh
 DOCKER = os.environ.get("SANDBOX_DOCKER", "docker")
 MAX_EVENTS_BYTES = 20 * 1024 * 1024
 PREFIX = "antirat-sb-"
+# Bump when detection changes: cached results of older engines are not reused.
+ENGINE = "2"
+BOOT_SECONDS = int(os.environ.get("SANDBOX_BOOT_SECONDS", "240"))
 
 # Hosts the game itself talks to (the decoy token going there is expected, not theft).
 GAME_HOSTS = re.compile(r"(^|\.)(minecraftservices\.com|mojang\.com|minecraft\.net|xboxlive\.com|live\.com|"
@@ -302,8 +312,18 @@ def fetch_dependencies(jar: Path, dest: Path, mc: str) -> tuple[list[Path], list
 # ------------------------------------------------------------------------------------------- the run
 
 def run_sandbox(jar: Path, *, runtime: str = "runsc", seconds: int = 120, extra_mods: list[Path] | None = None,
-                name: str | None = None, fetch_deps: bool = True) -> dict[str, Any]:
+                name: str | None = None, fetch_deps: bool = True, run_id: str | None = None,
+                on_progress=None, boot: int | None = None) -> dict[str, Any]:
+    """on_progress(phase, work_dir) is called when the run reaches a new phase (for the live view)."""
+    def progress(phase: str, where: Path | None = None) -> None:
+        if on_progress:
+            try:
+                on_progress(phase, where)
+            except Exception:
+                pass
+
     jar = Path(jar).resolve()
+    boot = boot or BOOT_SECONDS
     display = re.sub(r"[^A-Za-z0-9._ +()-]", "_", os.path.basename(name or jar.name))[:100] or "mod.jar"
     if not display.lower().endswith(".jar"):
         display += ".jar"
@@ -317,9 +337,10 @@ def run_sandbox(jar: Path, *, runtime: str = "runsc", seconds: int = 120, extra_
                 "files": [], "processes": [], "drops": [], "dependencies": {"added": [], "missing": []},
                 "game": {"started": False, "reachedTitle": False, "crash": "", "crashDetails": [],
                          "unsupportedVersion": str(need)}}
-    run_id = uuid.uuid4().hex[:12]
+    run_id = re.sub(r"[^a-f0-9]", "", (run_id or uuid.uuid4().hex))[:12] or uuid.uuid4().hex[:12]
     work = Path(tempfile.mkdtemp(prefix=PREFIX))
     os.chmod(work, 0o700)
+    progress("preparing", work)
     net = f"{PREFIX}{run_id}"
     sink_name, runner_name = f"{net}-sinkhole", f"{net}-runner"
     started = time.time()
@@ -329,6 +350,7 @@ def run_sandbox(jar: Path, *, runtime: str = "runsc", seconds: int = 120, extra_
         shutil.copy2(jar, mods / display)
         for m in extra_mods or []:
             shutil.copy2(m, mods / m.name)
+        progress("dependencies", work)
         deps_got, deps_missing = (fetch_dependencies(jar, mods, mc) if fetch_deps else ([], []))
         for p in mods.iterdir():
             os.chmod(p, 0o444)
@@ -343,6 +365,12 @@ def run_sandbox(jar: Path, *, runtime: str = "runsc", seconds: int = 120, extra_
             os.chmod(work / d, 0o777)
         canaries = make_canaries()
         (work / "canaries.json").write_text(json.dumps(canaries))
+        # Key for the observer's HMAC chain: read and deleted by the agent before any mod code runs.
+        log_key = secrets.token_bytes(32)
+        (work / "key").mkdir()
+        os.chmod(work / "key", 0o777)
+        (work / "key" / "k").write_bytes(log_key)
+        os.chmod(work / "key" / "k", 0o666)
 
         subnet = _free_subnet()
         base = ipaddress.ip_network(subnet)
@@ -368,7 +396,8 @@ def run_sandbox(jar: Path, *, runtime: str = "runsc", seconds: int = 120, extra_
         _wait_for(lambda: (work / "log" / "sinkhole.jsonl").is_file() and
                   "ready" in (work / "log" / "sinkhole.jsonl").read_text(errors="replace"), 20)
 
-        env = {"SB_SECONDS": str(seconds), "SB_TOKEN": canaries["session token"],
+        env = {"SB_SECONDS": str(seconds), "SB_BOOT": str(boot), "SB_TOKEN": canaries["session token"],
+               "SB_WINDOWS": os.environ.get("SANDBOX_WINDOWS", "1"), "SB_WORLD": os.environ.get("SANDBOX_WORLD", "1"),
                "SB_DISCORD": canaries["Discord token"], "SB_PASSWORD": canaries["browser password"],
                "SB_REFRESH": canaries["launcher refresh token"], "SB_SEED": canaries["wallet seed"],
                "SB_USERNAME": "Player" + str(random.randint(100, 9999))}
@@ -383,14 +412,19 @@ def run_sandbox(jar: Path, *, runtime: str = "runsc", seconds: int = 120, extra_
                 "--tmpfs", "/tmp:size=1g,exec,nosuid,mode=1777", "--tmpfs", "/home/player:size=256m,nosuid,uid=10001,gid=10001",
                 "--tmpfs", "/sb/game:size=1g,exec,nosuid,uid=10001,gid=10001",
                 "-v", f"{mods}:/sb/mods:ro", "-v", f"{work / 'ca-runner'}:/sb/ca:ro", "-v", f"{work / 'out'}:/sb/out:rw",
+                "-v", f"{work / 'key'}:/sb/key:rw",
                 *env_args, image, "run")
+        progress("running", work)
         try:
-            _docker("wait", runner_name, timeout=seconds + 120)
+            _docker("wait", runner_name, timeout=seconds + boot + 120)
         except subprocess.TimeoutExpired:
             pass
         _docker("rm", "-f", runner_name, check=False)
+        progress("analysing", work)
         time.sleep(1)  # let the sinkhole write its last lines
-        report = build_report(jar, work, canaries, seconds, time.time() - started)
+        report = build_report(jar, work, canaries, seconds, time.time() - started, log_key=log_key)
+        report["runId"] = run_id
+        report["engine"] = ENGINE
         report["file"] = display
         report["minecraft"] = mc
         report["dependencies"] = {"added": [p.name[4:] for p in deps_got], "missing": deps_missing}
@@ -444,12 +478,26 @@ def _read_jsonl(path: Path, limit: int = MAX_EVENTS_BYTES) -> list[dict[str, Any
     return out
 
 
-def _payloads(body: bytes) -> list[bytes]:
-    """The body itself plus the contents of zip archives inside it (rats often zip what they steal)."""
-    out = [body]
-    for m in re.finditer(rb"PK\x03\x04", body):
+_B64 = re.compile(rb"[A-Za-z0-9+/_-]{24,}={0,2}")
+
+
+def _inflate(data: bytes) -> list[bytes]:
+    out = []
+    for fn in (gzip.decompress, zlib.decompress, lambda d: zlib.decompress(d, -15)):
         try:
-            with zipfile.ZipFile(io.BytesIO(body[m.start():])) as z:
+            res = fn(data)
+            if res:
+                out.append(res[:8 * 1024 * 1024])
+        except Exception:
+            continue
+    return out
+
+
+def _zip_members(data: bytes) -> list[bytes]:
+    out = []
+    for m in re.finditer(rb"PK\x03\x04", data):
+        try:
+            with zipfile.ZipFile(io.BytesIO(data[m.start():])) as z:
                 for info in z.infolist()[:200]:
                     if info.file_size < 5 * 1024 * 1024:
                         out.append(z.read(info))
@@ -459,34 +507,158 @@ def _payloads(body: bytes) -> list[bytes]:
     return out
 
 
+def _payloads(body: bytes) -> list[bytes]:
+    """The body plus everything a rat might have wrapped the loot in: zip archives, gzip/zlib/deflate,
+    base64 blobs inside JSON or forms, URL-encoding and JSON escapes (rats rarely send raw text)."""
+    out, queue, seen = [], [body], set()
+    while queue and len(out) < 300:
+        b = queue.pop()
+        h = hashlib.sha1(b).digest()
+        if h in seen or not b:
+            continue
+        seen.add(h)
+        out.append(b)
+        queue.extend(_zip_members(b))
+        if len(b) < 4 * 1024 * 1024:
+            if b[:2] == b"\x1f\x8b" or b[:1] in (b"\x78",):
+                queue.extend(_inflate(b))
+            if b"%" in b:
+                try:
+                    queue.append(urllib.parse.unquote_to_bytes(b.replace(b"+", b" ")))
+                except Exception:
+                    pass
+            if b"\\/" in b or b"\\u00" in b:
+                queue.append(b.replace(b"\\/", b"/").replace(b"\\u0022", b'"'))
+            for m in list(_B64.finditer(b))[:50]:
+                chunk = m.group(0)
+                for dec in (base64.b64decode, base64.urlsafe_b64decode):
+                    try:
+                        d = dec(chunk + b"=" * (-len(chunk) % 4))
+                        if len(d) >= 12:
+                            queue.append(d)
+                            queue.extend(_inflate(d))
+                        break
+                    except Exception:
+                        continue
+    return out
+
+
+def _needles(secret: str) -> set[bytes]:
+    raw = secret.encode()
+    out = {raw, raw[::-1], base64.b64encode(raw), base64.urlsafe_b64encode(raw), raw.hex().encode(),
+           raw.hex().upper().encode(), urllib.parse.quote(secret, safe="").encode()}
+    return {v.rstrip(b"=") for v in out} | out
+
+
 def _contains(blobs: list[bytes], secret: str) -> bool:
-    variants = {secret.encode(), base64.b64encode(secret.encode()), base64.urlsafe_b64encode(secret.encode()),
-                secret[::-1].encode()}
-    for v in list(variants):
-        variants.add(v.rstrip(b"="))
-    return any(v in b for b in blobs for v in variants if len(v) >= 12)
+    needles = [n for n in _needles(secret) if len(n) >= 12]
+    if any(n in b for b in blobs for n in needles):
+        return True
+    # single-byte XOR, a favourite of skids: search for the XORed secret instead of decoding every blob 255 times
+    raw = secret.encode()[:48]
+    small = [b for b in blobs if len(b) <= 512 * 1024]
+    if len(raw) >= 12 and small:
+        for k in range(1, 256):
+            needle = bytes(c ^ k for c in raw)
+            if any(needle in b for b in small):
+                return True
+    return False
 
 
+SEP = r"[/\\]"
 SENSITIVE = [
-    ("Discord token store", re.compile(r"/(discord|discordcanary|discordptb|Lightcord)/.*(leveldb|Local Storage)", re.I)),
+    ("Discord token store", re.compile(SEP + r"(discord|discordcanary|discordptb|Lightcord)" + SEP + r".*(leveldb|Local Storage)", re.I)),
     ("browser passwords", re.compile(r"(Login Data|logins\.json|key4\.db|signons)", re.I)),
-    ("browser cookies", re.compile(r"(/Cookies$|cookies\.sqlite)", re.I)),
+    ("browser cookies", re.compile(SEP + r"Cookies$|cookies\.sqlite", re.I)),
     ("browser key", re.compile(r"Local State$", re.I)),
     ("Minecraft launcher accounts", re.compile(r"(launcher_accounts|launcher_profiles|accounts\.json|"
                                                r"microsoft_accounts)", re.I)),
     ("crypto wallet", re.compile(r"(wallet|Exodus|electrum|Atomic|Guarda|Coinomi|MetaMask|nkbihfbeogaeaoehlefnkodbefgpgknn)", re.I)),
-    ("Telegram session", re.compile(r"TelegramDesktop|tdata", re.I)),
-    ("SSH keys", re.compile(r"/\.ssh/", re.I)),
+    ("Telegram session", re.compile(r"TelegramDesktop|Telegram Desktop|tdata", re.I)),
+    ("SSH keys", re.compile(SEP + r"\.ssh" + SEP, re.I)),
     ("system accounts", re.compile(r"^/etc/(passwd|shadow)$")),
+    ("saved passwords file", re.compile(r"passwords\.txt$", re.I)),
     ("other mods", re.compile(r"^/sb/game/mods/")),
 ]
 NOISE_WRITES = re.compile(r"^(/tmp/|/sb/game/(logs|config|saves|crash-reports|screenshots|debug|data|\.fabric|resourcepacks)/|"
                           r"/sb/game/options\.txt$|/home/player/\.(java|cache|local/share/fonts|config/fontconfig)/|/sb/out/)")
 PERSIST = re.compile(r"(/\.config/autostart/|/\.config/systemd/|/etc/cron|/\.bashrc$|/\.profile$|/\.zshrc$|"
-                     r"Start Menu/Programs/Startup|/LaunchAgents/|/sb/game/mods/)", re.I)
+                     r"Start Menu[/\\]Programs[/\\]Startup|[/\\]LaunchAgents[/\\]|/sb/game/mods/|"
+                     r"Microsoft[/\\]Windows[/\\]Start Menu|CurrentVersion[/\\]Run)", re.I)
+JAVA_JAR = re.compile(r"(^|[/\\\s])javaw?(\.exe)?\s.*(-jar|-cp|-classpath)\s", re.I)
+TIME_BOMB_MS = 60_000
 
 
-def build_report(jar: Path, work: Path, canaries: dict[str, str], seconds: int, took: float) -> dict[str, Any]:
+def verify_chain(path: Path, key: bytes | None) -> dict[str, Any]:
+    """Checks the observer log: every line signed, sequence numbers without gaps, heartbeats every 5 s.
+    A mod in the game's JVM that deletes, rewrites or forges events breaks the chain."""
+    res = {"signed": False, "ok": True, "problems": [], "events": 0, "maxGap": 0.0}
+    if not path.is_file():
+        res["ok"] = False
+        res["problems"].append("no observer log")
+        return res
+    raw = path.read_bytes()[:MAX_EVENTS_BYTES]
+    lines = raw.decode("utf-8", "replace").split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    elif lines:
+        lines.pop()  # last line cut off by the hard stop - not tampering
+    prev, last_t, seq = "", None, 0
+    for i, line in enumerate(lines):
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            res["ok"] = False
+            res["problems"].append(f"unreadable line {i}")
+            break
+        res["events"] += 1
+        if ev.get("n") != seq:
+            res["ok"] = False
+            res["problems"].append(f"missing events before #{ev.get('n')}")
+            break
+        seq += 1
+        if key is not None:
+            core, sep, rest = line.rpartition(',"h":"')
+            if not sep:
+                if i == 0 and ev.get("type") == "start" and ev.get("signed") is False:
+                    key = None  # the agent could not read the key: unsigned but still sequence-checked
+                    res["problems"].append("observer did not get the log key")
+                    continue
+                res["ok"] = False
+                res["problems"].append(f"unsigned event #{i}")
+                break
+            want = hmac.new(key, (prev + core).encode(), hashlib.sha256).hexdigest()[:32]
+            if rest[:32] != want:
+                res["ok"] = False
+                res["problems"].append(f"forged or altered event #{i}")
+                break
+            prev = want
+            res["signed"] = True
+        t = ev.get("t")
+        if isinstance(t, (int, float)):
+            if last_t is not None and ev.get("type") not in ("file", "socket", "process"):
+                res["maxGap"] = max(res["maxGap"], (t - last_t) / 1000)
+            if ev.get("type") not in ("file", "socket", "process"):
+                last_t = t
+    return res
+
+
+def _rel(ev_t: Any, start_epoch: float | None, epoch: Any = None) -> float | None:
+    """Seconds since the game started: observer events carry ms since start, sinkhole events an epoch."""
+    if epoch is not None and start_epoch:
+        return round(float(epoch) - start_epoch, 1)
+    if isinstance(ev_t, (int, float)):
+        return round(ev_t / 1000, 1)
+    return None
+
+
+def _short_by(by: str) -> str:
+    by = by or ""
+    return by if len(by) <= 70 else "…" + by[-69:]
+
+
+def build_report(jar: Path, work: Path, canaries: dict[str, str], seconds: int, took: float,
+                 log_key: bytes | None = None) -> dict[str, Any]:
     events = _read_jsonl(work / "out" / "events.jsonl")
     sink = _read_jsonl(work / "log" / "sinkhole.jsonl")
     status = {}
@@ -494,65 +666,117 @@ def build_report(jar: Path, work: Path, canaries: dict[str, str], seconds: int, 
         status = json.loads((work / "out" / "status.json").read_text())
     except (OSError, ValueError):
         pass
+    start_epoch = next((e.get("epoch") / 1000 for e in events if e.get("type") == "start" and e.get("epoch")), None)
+    timeline: list[dict[str, Any]] = []
+
+    def tl(t: float | None, kind: str, text: str, level: str = "info") -> None:
+        if t is not None and len(timeline) < 400:
+            timeline.append({"t": t, "kind": kind, "text": text[:300], "level": level})
 
     # ---- network (sinkhole = ground truth, the mod cannot fake it)
     http, dns, tcp, canaries_sent, token_sent, tls_errors = [], [], [], [], [], 0
     for e in sink:
         t = e.get("type")
+        rel = _rel(None, start_epoch, e.get("t"))
         if t == "dns":
             name = str(e.get("name", ""))
             if name and not GAME_HOSTS.search(name) and name not in dns:
                 dns.append(name)
+                tl(rel, "dns", f"looked up {name}")
         elif t in ("http", "tcp"):
             try:
                 body = base64.b64decode(e.get("body") or "")
             except Exception:
                 body = b""
-            blob = _payloads(body + json.dumps(e.get("headers", {})).encode() + str(e.get("path", "")).encode())
+            blob = _payloads(body + b"\n" + json.dumps(e.get("headers", {})).encode() + b"\n" + str(e.get("path", "")).encode())
             host = str(e.get("host", ""))
             game = bool(GAME_HOSTS.search(host))
             for what, secret in canaries.items():
                 if not _contains(blob, secret):
                     continue
+                where = host or f"port {e.get('port')}"
                 if what == "session token":
                     if not game:
-                        token_sent.append({"host": host or f"port {e.get('port')}", "path": e.get("path", "")})
+                        token_sent.append({"host": where, "path": e.get("path", "")})
+                        tl(rel, "theft", f"sent the decoy session token to {where}", "bad")
                 else:
-                    canaries_sent.append({"what": what, "host": host or f"port {e.get('port')}", "path": e.get("path", "")})
+                    canaries_sent.append({"what": what, "host": where, "path": e.get("path", "")})
+                    tl(rel, "theft", f"sent the fake {what} to {where}", "bad")
             if t == "http" and not game:
                 http.append({"method": e.get("method"), "host": host, "path": e.get("path", ""), "tag": e.get("tag", ""),
-                             "bytes": e.get("bodyLen", 0)})
+                             "bytes": e.get("bodyLen", 0), "t": rel})
+                tl(rel, "http", f"{e.get('method')} {host}{str(e.get('path', ''))[:80]}" + (f" ({e['tag']})" if e.get("tag") else ""),
+                   "warn" if e.get("tag") in SUSPICIOUS_TAGS else "info")
             elif t == "tcp":
                 tcp.append({"host": "sinkhole", "port": e.get("port"), "bytes": e.get("bodyLen", 0)})
+                tl(rel, "tcp", f"raw connection to port {e.get('port')}", "warn")
         elif t == "tls_error":
             tls_errors += 1
 
     # ---- in-game observations (observer agent)
     token_reads, files, procs, drops, sockets, errors = [], [], [], [], [], []
+    probes, execs, delays, env_reads, stage2, loaders = [], [], [], [], [], []
     for e in events:
         t = e.get("type")
         by = e.get("by") or ""
+        rel = _rel(e.get("t"), None)
         if t == "token" and by:
             token_reads.append(by)
+            tl(rel, "token", f"{_short_by(by)} asked for the session token", "warn")
         elif t == "file":
             path = str(e.get("path", ""))
             if path and not path.startswith("/"):
-                path = "/sb/game/" + path  # JFR reports paths relative to the game directory as given
+                path = "/sb/game/" + path
             what = next((name for name, rx in SENSITIVE if rx.search(path)), "")
             if e.get("op") == "write":
                 if PERSIST.search(path) or not NOISE_WRITES.search(path) and not path.startswith("/sb/game/"):
                     drops.append(path)
+                    tl(rel, "write", f"wrote {path}", "bad" if PERSIST.search(path) else "warn")
             elif what:
                 files.append({"path": path, "what": what, "by": by, "sensitive": True})
+                tl(rel, "file", f"read {what}: {path}", "warn")
+        elif t == "probe":
+            path = str(e.get("path", ""))
+            what = next((name for name, rx in SENSITIVE if rx.search(path)), "")
+            if what and by:
+                probes.append({"path": path, "what": what, "found": bool(e.get("found")), "op": e.get("op"), "by": by})
+                if len(probes) <= 40:
+                    tl(rel, "probe", f"looked for {what} ({'found' if e.get('found') else 'missing'}): {path}", "warn")
         elif t == "process":
             cmd = str(e.get("cmd", "")).strip()
-            # only programs started from a mod's code count (the game itself runs system-info tools)
             if by and not SYSTEM_INFO.match(cmd):
                 procs.append({"cmd": cmd, "by": by})
+                tl(rel, "process", f"started {cmd[:120]}", "bad" if SHELLS.search(cmd) else "warn")
+        elif t == "exec":
+            cmd = str(e.get("cmd", "")).strip()
+            if by and not SYSTEM_INFO.match(cmd):
+                execs.append({"cmd": cmd, "by": by})
+                tl(rel, "exec", f"tried to run {cmd[:120]}", "bad" if SHELLS.search(cmd) or JAVA_JAR.search(cmd) else "warn")
+        elif t == "delay":
+            ms = int(e.get("ms") or 0)
+            delays.append({"ms": ms, "kind": e.get("kind"), "by": by})
+            if ms >= TIME_BOMB_MS:
+                tl(rel, "delay", f"{_short_by(by)} wanted to wait {ms // 1000}s ({e.get('kind')}) - skipped", "warn")
+        elif t == "env":
+            env_reads.append({"what": e.get("what"), "by": by})
+        elif t == "stage2":
+            stage2.append({"class": e.get("class"), "loader": e.get("loader")})
+            tl(rel, "stage2", "ran code it downloaded (sandbox marker class was loaded)", "bad")
+        elif t == "loader":
+            loaders.append({"loader": e.get("loader"), "class": e.get("class")})
+            tl(rel, "loader", f"defined classes with its own class loader ({e.get('loader')})", "warn")
         elif t == "socket" and by and e.get("op") == "send":
             sockets.append({"host": e.get("host"), "port": e.get("port"), "by": by})
         elif t == "error":
             errors.append(e.get("what"))
+    for key, label in (("titleAt", "title screen"), ("worldAt", "joined the world")):
+        if status.get(key) is not None:
+            tl(float(status[key]), "game", label)
+    timeline.sort(key=lambda x: x["t"])
+
+    chain = verify_chain(work / "out" / "events.jsonl", log_key)
+    tampered = log_key is not None and not chain["ok"] and chain["events"] > 0
+    stalled = chain["maxGap"] > 30 and status.get("phase") != "booting"
 
     # ---- verdict
     reasons_bad, reasons_sus = [], []
@@ -560,29 +784,45 @@ def build_report(jar: Path, work: Path, canaries: dict[str, str], seconds: int, 
         reasons_bad.append("sent the decoy session token to " + ", ".join(sorted({s["host"] for s in token_sent})))
     for c in canaries_sent:
         reasons_bad.append(f"sent the fake {c['what']} to {c['host']}")
-    shell = [p for p in procs if SHELLS.search(p.get("cmd", ""))]
+    shell = [p for p in procs + execs if SHELLS.search(p.get("cmd", "")) or JAVA_JAR.search(p.get("cmd", ""))]
     if shell:
-        reasons_bad.append("started " + ", ".join(sorted({p['cmd'].split()[0].split('/')[-1] for p in shell if p['cmd']})))
+        names = sorted({p['cmd'].split()[0].replace('\\', '/').split('/')[-1] for p in shell if p['cmd']})
+        reasons_bad.append(("started " if any(p in procs for p in shell) else "tried to start ") + ", ".join(names[:5]))
+    if stage2:
+        reasons_bad.append("ran code it downloaded")
     persist = [d for d in drops if PERSIST.search(d)]
     if persist:
         reasons_bad.append("wrote autostart/persistence files")
+    if tampered:
+        reasons_bad.append("tampered with the sandbox's observer log")
     posts = [h for h in http if h["tag"] in ("webhook", "telegram", "paste", "upload") and h["method"] in ("POST", "PUT")]
     if posts and not reasons_bad:
         reasons_bad.append("uploaded data to " + ", ".join(sorted({h["host"] for h in posts})))
     if files:
         reasons_sus.append("read " + ", ".join(sorted({f["what"] for f in files})))
+    probed = sorted({p["what"] for p in probes} - {f["what"] for f in files})
+    if probed:
+        reasons_sus.append("looked for " + ", ".join(probed))
     tagged = sorted({h["tag"] for h in http if h["tag"] in SUSPICIOUS_TAGS})
     if tagged:
         reasons_sus.append("contacted " + ", ".join(tagged) + " services")
     downloads = [h for h in http if re.search(r"\.(jar|exe|dll|ps1|bat|vbs|sh|py|zip)(\?|$)", h["path"] or "", re.I)]
     if downloads:
-        reasons_sus.append("tried to download " + ", ".join(sorted({h['path'].split('/')[-1][:40] for h in downloads})))
-    if procs and not shell:
+        reasons_sus.append("tried to download " + ", ".join(sorted({h['path'].split('/')[-1].split('?')[0][:40] for h in downloads})))
+    if (procs or execs) and not shell:
         reasons_sus.append("started external programs")
+    bombs = [d for d in delays if d["ms"] >= TIME_BOMB_MS]
+    if bombs:
+        longest = max(d["ms"] for d in bombs)
+        reasons_sus.append(f"waited {longest // 60000 or 1} min before acting (time bomb, skipped by the sandbox)")
+    if loaders:
+        reasons_sus.append("loaded classes with its own class loader")
     if token_reads and not token_sent:
         reasons_sus.append("asked for the session token")
     if tcp:
         reasons_sus.append("opened raw connections on port " + ", ".join(str(t["port"]) for t in tcp[:5]))
+    if stalled and not tampered:
+        reasons_sus.append(f"the observer went quiet for {int(chain['maxGap'])}s")
 
     started_ok = bool(status.get("started"))
     crash = str(status.get("crash", ""))
@@ -608,19 +848,108 @@ def build_report(jar: Path, work: Path, canaries: dict[str, str], seconds: int, 
             f" ({crash[:200]})" if crash else "")
     else:
         verdict = "nothing"
-        summary = ("No token theft, data upload, hidden program or suspicious connection was observed while the game "
-                   "was running. Rats can wait longer or only act on certain servers - this is not a guarantee.")
+        where = "in a world" if status.get("worldJoined") else "on the title screen"
+        summary = (f"No token theft, data upload, hidden program or suspicious connection was observed while the game "
+                   f"was running {where} (time bombs skipped, Windows profile emulated). Rats can still wait for a "
+                   f"specific server or player - this is not a guarantee.")
     return {
         "file": jar.name, "modName": status.get("modName") or jar.name, "verdict": verdict, "summary": summary,
         "seconds": int(took),
         "token": {"read": bool(token_reads), "readBy": sorted(set(token_reads)), "sent": token_sent},
         "canariesSent": canaries_sent, "http": http[:200], "dns": dns[:200], "tcp": tcp[:50],
-        "files": files[:100], "processes": procs[:50], "drops": drops[:100], "sockets": sockets[:100],
-        "tlsErrors": tls_errors, "observerErrors": errors[:10],
+        "files": files[:100], "probes": probes[:100], "processes": procs[:50], "execs": execs[:50],
+        "delays": sorted(delays, key=lambda d: -d["ms"])[:30], "envReads": env_reads[:30], "stage2": stage2[:10],
+        "loaders": loaders[:10], "drops": drops[:100], "sockets": sockets[:100],
+        "tlsErrors": tls_errors, "observerErrors": errors[:10], "timeline": timeline[:300],
+        "observer": {"signed": chain["signed"], "intact": chain["ok"], "problems": chain["problems"][:5],
+                     "events": chain["events"], "maxGapSeconds": round(chain["maxGap"], 1), "tampered": tampered},
         "game": {"started": started_ok, "reachedTitle": bool(status.get("reachedTitle")),
-                 "bootSeconds": status.get("bootSeconds"), "crash": status.get("crash", ""), "crashDetails": details, "gl": status.get("gl", ""), "backend": status.get("backend", ""),
-                 "exitCode": status.get("exitCode")},
+                 "worldJoined": bool(status.get("worldJoined")), "world": bool(status.get("world")),
+                 "bootSeconds": status.get("bootSeconds"), "titleAt": status.get("titleAt"), "worldAt": status.get("worldAt"),
+                 "observedSeconds": status.get("observeSeconds"), "ranSeconds": status.get("ranSeconds"),
+                 "crash": status.get("crash", ""), "crashDetails": details, "gl": status.get("gl", ""),
+                 "backend": status.get("backend", ""), "exitCode": status.get("exitCode")},
     }
+
+
+# ------------------------------------------------------------------------------------------ live view
+
+def _tail_lines(path: Path, max_bytes: int = 96 * 1024) -> list[str]:
+    try:
+        with path.open("rb") as f:
+            f.seek(0, os.SEEK_END)
+            size = f.tell()
+            f.seek(max(0, size - max_bytes))
+            data = f.read()
+    except OSError:
+        return []
+    lines = data.decode("utf-8", "replace").splitlines()
+    return lines[1:] if size > max_bytes else lines
+
+
+_LOG_SECRETS = re.compile(r"(--accessToken\s+)\S+|(eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_.-]+)")
+
+
+def live_view(work: Path) -> dict[str, Any]:
+    """Snapshot of a running sandbox for the dashboard: game phase, recent observer and network events, log tail.
+    Only metadata - no request bodies, and decoy secrets are masked."""
+    status: dict[str, Any] = {}
+    try:
+        status = json.loads((work / "out" / "status.json").read_text())
+    except (OSError, ValueError):
+        pass
+    feed: list[dict[str, Any]] = []
+    start_epoch = None
+    for line in _tail_lines(work / "out" / "events.jsonl"):
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        t = e.get("type")
+        if t == "start":
+            start_epoch = (e.get("epoch") or 0) / 1000
+        if t in ("hb", "start", "end", "hook"):
+            continue
+        if t == "file" and not any(rx.search(str(e.get("path", ""))) for _, rx in SENSITIVE) and e.get("op") != "write":
+            continue
+        text = {"token": "asked for the session token", "file": f"{e.get('op')} {e.get('path')}",
+                "probe": f"looked for {e.get('path')} ({'found' if e.get('found') else 'missing'})",
+                "process": f"started {e.get('cmd')}", "exec": f"tried to run {e.get('cmd')}",
+                "delay": f"wait {int(e.get('ms') or 0) // 1000}s skipped", "env": f"read {e.get('what')}",
+                "stage2": "ran downloaded code (marker)", "loader": f"own class loader {e.get('loader')}",
+                "socket": f"socket {e.get('host') or e.get('address')}:{e.get('port')}",
+                "error": f"observer: {e.get('what')}"}.get(t, t)
+        feed.append({"t": _rel(e.get("t"), None), "src": "game", "kind": t, "text": str(text)[:240], "by": _short_by(e.get("by", ""))})
+    if start_epoch is None:
+        start_epoch = status.get("startedAt")
+    for line in _tail_lines(work / "log" / "sinkhole.jsonl"):
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        t = e.get("type")
+        if t == "dns":
+            if GAME_HOSTS.search(str(e.get("name", ""))):
+                continue
+            text = f"DNS {e.get('name')}"
+        elif t == "http":
+            if GAME_HOSTS.search(str(e.get("host", ""))):
+                continue
+            text = f"{e.get('method')} {e.get('host')}{str(e.get('path', ''))[:100]} · {e.get('bodyLen', 0)} B" + (
+                f" · {e['tag']}" if e.get("tag") else "")
+        elif t == "tcp":
+            text = f"TCP port {e.get('port')} · {e.get('bodyLen', 0)} B"
+        elif t == "tls_error":
+            text = "TLS handshake refused (certificate pinning?)"
+        else:
+            continue
+        feed.append({"t": _rel(None, start_epoch, e.get("t")), "src": "net", "kind": t, "text": text[:240], "by": ""})
+    feed.sort(key=lambda x: (x["t"] is None, x["t"] or 0))
+    log_tail = [_LOG_SECRETS.sub(lambda m: (m.group(1) or "") + "•••", l)[:300] for l in _tail_lines(work / "out" / "game.log", 24 * 1024)[-40:]]
+    elapsed = round(time.time() - status["startedAt"], 1) if status.get("startedAt") else None
+    return {"game": {k: status.get(k) for k in ("phase", "titleAt", "worldAt", "worldJoined", "world", "bootSeconds",
+                                                "crash", "modName", "observeSeconds", "gl", "backend")},
+            "elapsed": elapsed, "feed": feed[-150:], "log": log_tail}
 
 
 def main(argv: list[str]) -> int:

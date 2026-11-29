@@ -108,7 +108,9 @@ class Verify(commands.Cog):
         await interaction.response.defer(ephemeral=True, thinking=True)
         scan_cog = self.bot.get_cog("Scan")
         try:
-            scan, path = await scan_cog.scan_attachment(file)  # type: ignore[union-attr]
+            from .scan import scan_ctx
+            scan, path = await scan_cog.scan_attachment(  # type: ignore[union-attr]
+                file, scan_ctx(interaction.user, interaction.channel, "review request"))
         except Exception as ex:
             await interaction.followup.send(embed=embeds.scan_error_embed(file.filename, str(ex)), ephemeral=True)
             return
@@ -150,7 +152,8 @@ class Verify(commands.Cog):
 
         # Dynamic check for the reviewers (no rate limit - every request gets one run)
         if self.bot.sandbox.enabled and scan.loader in ("fabric", "quilt", ""):
-            await scan_cog.enqueue(path, data["mod"], interaction.user, thread)  # type: ignore[union-attr]
+            await scan_cog.enqueue(path, data["mod"], interaction.user, thread,  # type: ignore[union-attr]
+                                   source="review request")
         self.bot.store.incr("stats", "review_requests")
         where = link_out if self.bot.is_home(forum.guild) and self.bot.is_home(interaction.guild) else (
             f"{link_out}\n-# The request is in the AntiRat Discord: {self.bot.cfg.community_invite}")

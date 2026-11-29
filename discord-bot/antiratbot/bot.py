@@ -13,6 +13,7 @@ from . import __version__, theme
 from .antirat import AntiRatScanner
 from .config import Config
 from .sandbox import SandboxManager
+from .scanlog import ScanLog
 from .storage import Storage
 from .views import (ChecklistButton, CloseTicketButton, HelpTicketView, ReportButton, ReviewButton,
                     ReviewRequestButton, RolesView, SandboxButton, VerifyView)
@@ -21,7 +22,8 @@ from .virustotal import VirusTotal
 log = logging.getLogger("antirat.bot")
 
 EMOJI_DIR = Path(__file__).resolve().parent.parent / "assets" / "emojis"
-COGS = ("setup", "scan", "links", "lookup", "report", "verify", "info", "guard", "community", "updates", "status")
+COGS = ("setup", "scan", "links", "lookup", "report", "verify", "info", "guard", "community", "updates", "status",
+        "admin")
 
 
 class AntiRatBot(commands.Bot):
@@ -36,6 +38,8 @@ class AntiRatBot(commands.Bot):
         self.store = Storage(cfg.data_dir / "state.json")
         self.scanner = AntiRatScanner(cfg.data_dir, cfg.github_repo)
         self.sandbox = SandboxManager(self)
+        self.scanlog = ScanLog(cfg.data_dir / "scan-history.jsonl")
+        self.dashboard = None  # antiratbot.dashboard.server.Dashboard when DASHBOARD_ENABLED
         self.virustotal = VirusTotal(cfg.virustotal_key)
         self.uploads = cfg.data_dir / "uploads"
         self.uploads.mkdir(parents=True, exist_ok=True)
@@ -67,6 +71,13 @@ class AntiRatBot(commands.Bot):
         if not self.scanner.available():
             log.error("Scanner not ready: needs Java 21+ (downloaded automatically) and access to GitHub.")
         await self.sandbox.start()
+        if self.cfg.dashboard_enabled:
+            from .dashboard.server import Dashboard
+            self.dashboard = Dashboard(self)
+            try:
+                await self.dashboard.start()
+            except Exception as ex:  # a taken port must not stop the bot
+                log.error("Dashboard could not start: %s", ex)
         if self.cfg.public_mode:
             # Global commands for every server; remove old guild copies so the home server shows no duplicates.
             if self.cfg.guild_id:
@@ -105,6 +116,8 @@ class AntiRatBot(commands.Bot):
 
     async def close(self) -> None:
         await self.sandbox.stop()
+        if self.dashboard:
+            await self.dashboard.stop()
         if self.http_session:
             await self.http_session.close()
         await super().close()

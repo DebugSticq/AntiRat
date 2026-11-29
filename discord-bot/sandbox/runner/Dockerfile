@@ -6,13 +6,18 @@ FROM ${JDK_IMAGE} AS build
 RUN apt-get update && apt-get install -y --no-install-recommends python3 ca-certificates && rm -rf /var/lib/apt/lists/*
 ARG MC_VERSION=26.3
 ARG NO_ASSETS=0
-COPY prepare.py Observe.java /build/
+# Minecraft, Fabric, Fabric API and the world template first: this layer stays cached when only the agent changes.
+COPY prepare.py /build/
 RUN python3 /build/prepare.py --mc "$MC_VERSION" --out /opt/mc $( [ "$NO_ASSETS" = 1 ] && echo --no-assets )
+COPY Observe.java /build/
+COPY selftest /build/selftest
+# Compile the observer against the game's own ASM and run its self-test (the build fails if a hook is broken).
 RUN ASM=$(find /opt/mc/libraries/org/ow2/asm/asm -name 'asm-*.jar' | sort | tail -n1) \
  && mkdir -p /build/cls /opt/sb \
- && javac --release 21 -cp "$ASM" -d /build/cls /build/Observe.java \
+ && javac --release 21 -nowarn -cp "$ASM" -d /build/cls /build/Observe.java \
  && printf 'Premain-Class: de.antirat.sandbox.Observe\n' > /build/manifest.txt \
- && jar cfm /opt/sb/observe.jar /build/manifest.txt -C /build/cls .
+ && jar cfm /opt/sb/observe.jar /build/manifest.txt -C /build/cls . \
+ && python3 /build/selftest/run.py "$ASM" /opt/sb/observe.jar
 
 FROM ${JDK_IMAGE}
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -20,7 +25,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       libxrandr2 libxcursor1 libxi6 libxxf86vm1 libxtst6 libxext6 libxrender1 libxinerama1 fonts-dejavu-core \
  && rm -rf /var/lib/apt/lists/* \
  && groupadd -g 10001 player && useradd -u 10001 -g 10001 -d /home/player -s /usr/sbin/nologin player \
- && mkdir -p /sb/game /sb/out /sb/mods /sb/ca /home/player && chown -R 10001:10001 /sb /home/player
+ && mkdir -p /sb/game /sb/out /sb/mods /sb/ca /sb/key /home/player && chown -R 10001:10001 /sb /home/player
 COPY --from=build /opt/mc /opt/mc
 COPY --from=build /opt/sb/observe.jar /opt/sb/observe.jar
 COPY launch.py /opt/sb/launch.py

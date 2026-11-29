@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <title>AntiRat · Admin</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <script src="/static/app.js" defer></script>
+</head>
+<body>
+  <header class="top">
+    <div class="brand">Anti<span>Rat</span><small>admin</small></div>
+    <nav id="nav" aria-label="Sections">
+      <a href="#overview" data-tab="overview">Overview</a>
+      <a href="#live" data-tab="live">Live <span id="live-count" class="count hidden"></span></a>
+      <a href="#history" data-tab="history">Sandbox history</a>
+      <a href="#scans" data-tab="scans">Scans</a>
+      <a href="#audit" data-tab="audit">Audit</a>
+    </nav>
+    <div class="me"><span id="me-name"></span><button id="logout" class="ghost hidden" type="button">Sign out</button></div>
+  </header>
+  <div id="banner" class="banner hidden" role="alert"></div>
+  <main id="view" aria-live="polite"></main>
+  <div id="drawer" class="drawer hidden" role="dialog" aria-modal="true">
+    <div class="drawer-panel">
+      <button class="close" id="drawer-close" type="button" aria-label="Close">×</button>
+      <div id="drawer-body"></div>
+    </div>
+  </div>
+  <div id="toast" class="toast hidden" role="status"></div>
+</body>
+</html>

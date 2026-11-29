@@ -1,17 +1,26 @@
 """Queue + rate limit for sandbox runs, and the report model shown in Discord.
 
-The actual isolation lives in ../sandbox/orchestrator.py (Docker, offline network, sinkhole). This module only
-schedules one run at a time and turns the orchestrator's JSON into something readable.
+The actual isolation lives in ../sandbox/ (Docker, offline network, sinkhole), either on the host worker
+(SANDBOX_URL) or in this process. This module keeps the queue (persistent across restarts, several runs in
+parallel), talks to the worker and turns its JSON into something readable. The admin dashboard reads live runs,
+history and reports through it.
 """
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import hmac
+import json
 import logging
+import os
+import shutil
 import time
+import uuid
 from collections import defaultdict, deque
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Awaitable, Callable
+from typing import TYPE_CHECKING, Any, Protocol
+from urllib.parse import urlencode
 
 from .theme import code
 
@@ -35,6 +44,9 @@ class SandboxReport:
     sensitive_files: list[str] = field(default_factory=list)
     processes: list[str] = field(default_factory=list)
     persistence: list[str] = field(default_factory=list)
+    probes: list[str] = field(default_factory=list)
+    timeline: list[str] = field(default_factory=list)
+    cached_at: float | None = None
     raw: dict[str, Any] = field(default_factory=dict)
 
     @staticmethod
@@ -75,6 +87,21 @@ class SandboxReport:
         files = [f"{code(f.get('what', 'file'))} {code(_short(f.get('path', '')))}" for f in d.get("files", [])
                  if f.get("sensitive")]
         procs = [code(_clipcmd(p.get("cmd", ""))) for p in d.get("processes", [])]
+        started = {p.get("cmd") for p in d.get("processes", [])}
+        procs += [code(_clipcmd(p.get("cmd", ""))) + " -# (failed)" for p in d.get("execs", []) if p.get("cmd") not in started]
+        if d.get("stage2"):
+            procs.insert(0, "**ran code it downloaded** (sandbox marker)")
+        probes, seen_what = [], set()
+        for pr in d.get("probes", []):
+            if pr.get("what") in seen_what:
+                continue
+            seen_what.add(pr.get("what"))
+            probes.append(f"{code(pr.get('what', '?'))} {code(_short(pr.get('path', '')))}" + ("" if pr.get("found") else " -# missing"))
+        timeline = []
+        for ev in d.get("timeline", []):
+            if ev.get("level") in ("bad", "warn") or ev.get("kind") == "game":
+                mark = {"bad": "🔴", "warn": "🟡"}.get(ev.get("level"), "⚪")
+                timeline.append(f"`{ev.get('t', 0):>6.1f}s` {mark} {ev.get('text', '')[:110]}")
         persist = [code(_short(p)) for p in d.get("drops", [])]
 
         g = d.get("game", {})
@@ -84,7 +111,10 @@ class SandboxReport:
             dep_note += "\n-# Added from Modrinth: " + ", ".join(code(x) for x in deps["added"][:5])
         if deps.get("missing"):
             dep_note += "\n-# Could not get: " + ", ".join(code(x) for x in deps["missing"][:5])
-        if g.get("reachedTitle") and not g.get("crashDetails"):
+        if g.get("worldJoined") and not g.get("crashDetails"):
+            game_line = f"Started normally and joined a world after {g.get('worldAt', '?')}s" + (
+                f" ({g['backend']})" if g.get("backend") else "") + f" · observed {g.get('observedSeconds') or '?'}s in-game"
+        elif g.get("reachedTitle") and not g.get("crashDetails"):
             game_line = f"Started normally (title screen after {g.get('bootSeconds', '?')}s" + (
                 f", {g['backend']}" if g.get("backend") else "") + ")"
         elif g.get("started"):
@@ -105,7 +135,8 @@ class SandboxReport:
         return SandboxReport(
             file=d.get("file", "?"), mod_name=d.get("modName") or d.get("file", "?"), verdict=d.get("verdict", "failed"),
             summary=d.get("summary", ""), seconds=int(d.get("seconds", 0)), token_line=token_line, game_line=game_line,
-            exfiltration=exfil, hosts=hosts, sensitive_files=files, processes=procs, persistence=persist, raw=d)
+            exfiltration=exfil, hosts=hosts, sensitive_files=files, processes=procs, persistence=persist,
+            probes=probes, timeline=timeline, cached_at=(d.get("cached") or {}).get("at"), raw=d)
 
 
 def _path(p: str | None) -> str:
@@ -125,22 +156,43 @@ def _clipcmd(c: str) -> str:
 
 @dataclass
 class Job:
-    jar: Path
+    """A queued run. Only plain data, so the queue survives a bot restart; the Discord side is addressed by ids."""
+    id: str
+    jar: str
     user_id: int
     display: str
-    on_start: Callable[[], Awaitable[None]]
-    on_done: Callable[[SandboxReport | None, str | None], Awaitable[None]]
+    channel_id: int | None = None
+    status_id: int | None = None
+    reply_to_id: int | None = None
+    guild_id: int | None = None
+    requester: dict[str, Any] = field(default_factory=dict)
+    fresh: bool = False
+    queued_at: float = field(default_factory=time.time)
+    started_at: float | None = None
+
+
+class JobHandler(Protocol):
+    async def job_started(self, job: Job) -> None: ...
+    async def job_done(self, job: Job, report: SandboxReport | None, error: str | None) -> None: ...
 
 
 class SandboxManager:
     def __init__(self, bot: "AntiRatBot"):
         self.bot = bot
-        self.queue: asyncio.Queue[Job] = asyncio.Queue(maxsize=25)
-        self.worker: asyncio.Task | None = None
+        self.pending: list[Job] = []
+        self.running: dict[str, Job] = {}
+        self.cond = asyncio.Condition()
+        self.workers: list[asyncio.Task] = []
         self.history: dict[int, deque[float]] = defaultdict(deque)
-        self.running: Job | None = None
+        self.handler: JobHandler | None = None
         self.ready = False
         self.problem = ""
+        self.parallel = max(1, bot.cfg.sandbox_parallel)
+        self.health: dict[str, Any] = {}
+        self.dir = bot.cfg.data_dir / "sandbox-queue"
+        self.dir.mkdir(parents=True, exist_ok=True)
+        self.state_file = bot.cfg.data_dir / "sandbox-queue.json"
+        self.service = None  # local mode: sandbox.service.SandboxService
 
     @property
     def enabled(self) -> bool:
@@ -150,90 +202,125 @@ class SandboxManager:
     def remote(self) -> bool:
         return bool(self.bot.cfg.sandbox_url)
 
-    def _headers(self, method: str, path: str, body: bytes) -> dict[str, str]:
-        import hashlib
-        import hmac
+    # ----------------------------------------------------------------------------- worker protocol
+    def _headers(self, method: str, target: str, body: bytes) -> dict[str, str]:
         ts = str(int(time.time()))
-        msg = f"{method} {path} {ts} {hashlib.sha256(body).hexdigest()}".encode()
+        nonce = uuid.uuid4().hex
+        msg = f"{method} {target} {ts} {nonce} {hashlib.sha256(body).hexdigest()}".encode()
         sig = hmac.new(self.bot.cfg.sandbox_secret.encode(), msg, hashlib.sha256).hexdigest()
-        return {"X-AntiRat-Time": ts, "X-AntiRat-Auth": sig}
+        return {"X-AntiRat-Time": ts, "X-AntiRat-Nonce": nonce, "X-AntiRat-Auth": sig}
 
-    async def _remote_health(self) -> tuple[bool, str]:
+    async def _call(self, method: str, path: str, params: dict[str, Any] | None = None, body: bytes = b"",
+                    timeout: float = 30) -> tuple[int, dict[str, Any]]:
+        """Signed request to the host worker. The signature covers the exact path and query sent."""
         import aiohttp
+        from yarl import URL
         session = self.bot.http_session
         assert session is not None
-        try:
-            async with session.get(self.bot.cfg.sandbox_url + "/health", headers=self._headers("GET", "/health", b""),
-                                   timeout=aiohttp.ClientTimeout(total=30)) as r:
+        target = path + ("?" + urlencode({k: v for k, v in (params or {}).items() if v is not None}) if params else "")
+        headers = self._headers(method, target, body)
+        if body:
+            headers["Content-Type"] = "application/java-archive"
+        url = URL(self.bot.cfg.sandbox_url + target, encoded=True)
+        async with session.request(method, url, data=body or None, headers=headers,
+                                   timeout=aiohttp.ClientTimeout(total=timeout)) as r:
+            try:
                 data = await r.json(content_type=None)
-                return bool(data.get("ok")), f"worker {self.bot.cfg.sandbox_url}: {data.get('detail') or data.get('error')}"
-        except Exception as ex:
-            return False, f"worker {self.bot.cfg.sandbox_url} not reachable: {ex}"
+            except Exception:
+                data = {"error": f"HTTP {r.status}"}
+            return r.status, data if isinstance(data, dict) else {"data": data}
 
-    async def _remote_run(self, jar: Path, name: str) -> dict[str, Any]:
-        import aiohttp
-        from urllib.parse import quote
-        session = self.bot.http_session
-        assert session is not None
-        body = jar.read_bytes()
-        url = f"{self.bot.cfg.sandbox_url}/run?seconds={self.bot.cfg.sandbox_seconds}&name={quote(name)}"
-        async with session.post(url, data=body, headers=self._headers("POST", "/run", body) |
-                                {"Content-Type": "application/java-archive"},
-                                timeout=aiohttp.ClientTimeout(total=self.bot.cfg.sandbox_seconds + 600)) as r:
-            data = await r.json(content_type=None)
-            if r.status != 200:
-                raise RuntimeError(data.get("error") or f"worker answered HTTP {r.status}")
-            return data
+    async def _local_service(self):
+        if self.service is None:
+            from sandbox.service import SandboxService  # ../sandbox, next to bot.py
+            self.service = SandboxService(self.bot.cfg.data_dir / "sandbox-state", runtime=self.bot.cfg.sandbox_runtime,
+                                          max_seconds=self.bot.cfg.sandbox_seconds, parallel=self.parallel)
+        return self.service
 
+    async def check(self) -> tuple[bool, str]:
+        if self.remote:
+            if len(self.bot.cfg.sandbox_secret) < 32:
+                return False, "SANDBOX_SECRET missing or shorter than 32 characters"
+            try:
+                status, data = await self._call("GET", "/health")
+            except Exception as ex:
+                return False, f"worker {self.bot.cfg.sandbox_url} not reachable: {ex}"
+            self.health = data
+            if data.get("parallel"):
+                self.parallel = max(1, int(data["parallel"]))
+            return bool(data.get("ok")), f"worker {self.bot.cfg.sandbox_url}: {data.get('detail') or data.get('error')}"
+        try:
+            from sandbox import orchestrator
+            svc = await self._local_service()
+            ok, why = await asyncio.to_thread(orchestrator.preflight, self.bot.cfg.sandbox_runtime)
+            self.health = {"ok": ok, "detail": why, "parallel": svc.parallel, "engine": orchestrator.ENGINE,
+                           "stats": await asyncio.to_thread(svc.stats)}
+            return ok, why
+        except Exception as ex:  # pragma: no cover - depends on the host
+            return False, str(ex)
+
+    # ------------------------------------------------------------------------------------ lifecycle
     async def start(self) -> None:
         if not self.bot.cfg.sandbox_enabled:
             return
-        if self.remote:
-            if len(self.bot.cfg.sandbox_secret) < 32:
-                ok, why = False, "SANDBOX_SECRET missing or shorter than 32 characters"
-            else:
-                ok, why = await self._remote_health()
+        self.ready, self.problem = await self.check()
+        self._load_queue()
+        if self.ready:
+            self._ensure_workers()
+            log.info("Sandbox ready (%s), %d parallel, %d job(s) restored", self.problem, self.parallel, len(self.pending))
         else:
-            try:
-                from sandbox import orchestrator  # noqa: F401  (../sandbox, next to bot.py)
-                ok, why = await asyncio.to_thread(orchestrator.preflight, self.bot.cfg.sandbox_runtime)
-            except Exception as ex:  # pragma: no cover - depends on the host
-                ok, why = False, str(ex)
-        self.ready, self.problem = ok, why
-        if ok:
-            self._ensure_worker()
-            log.info("Sandbox ready (%s)", why)
-        else:
-            log.error("Sandbox disabled: %s", why)
+            log.error("Sandbox disabled: %s", self.problem)
 
-    def _ensure_worker(self) -> None:
-        if self.worker is None or self.worker.done():
-            self.worker = asyncio.create_task(self._work(), name="sandbox-worker")
+    def _ensure_workers(self) -> None:
+        self.workers = [w for w in self.workers if not w.done()]
+        while len(self.workers) < self.parallel:
+            self.workers.append(asyncio.create_task(self._work(), name=f"sandbox-worker-{len(self.workers)}"))
 
     async def recheck(self) -> tuple[bool, str]:
         """Periodic health check: re-enables the sandbox when the worker comes back (no bot restart needed)."""
         if not self.bot.cfg.sandbox_enabled:
             return False, "disabled in .env"
-        if self.remote:
-            ok, why = await self._remote_health()
-        else:
-            try:
-                from sandbox import orchestrator
-                ok, why = await asyncio.to_thread(orchestrator.preflight, self.bot.cfg.sandbox_runtime)
-            except Exception as ex:
-                ok, why = False, str(ex)
+        ok, why = await self.check()
         if ok and not self.ready:
             log.info("Sandbox is back (%s)", why)
         if not ok and self.ready:
             log.warning("Sandbox went away: %s", why)
         self.ready, self.problem = ok, why
         if ok:
-            self._ensure_worker()
+            self._ensure_workers()
+            async with self.cond:
+                self.cond.notify_all()
         return ok, why
 
     async def stop(self) -> None:
-        if self.worker:
-            self.worker.cancel()
+        self._save_queue()
+        for w in self.workers:
+            w.cancel()
+
+    # --------------------------------------------------------------------------------------- queue
+    def _save_queue(self) -> None:
+        jobs = [asdict(j) for j in list(self.running.values()) + self.pending]
+        try:
+            tmp = self.state_file.with_suffix(".tmp")
+            tmp.write_text(json.dumps(jobs, indent=1), encoding="utf-8")
+            os.replace(tmp, self.state_file)
+        except OSError as ex:
+            log.warning("Could not save the sandbox queue: %s", ex)
+
+    def _load_queue(self) -> None:
+        try:
+            jobs = json.loads(self.state_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return
+        known = {j.id for j in self.pending}
+        for d in jobs:
+            try:
+                job = Job(**{k: v for k, v in d.items() if k in Job.__dataclass_fields__})
+            except TypeError:
+                continue
+            if job.id not in known and Path(job.jar).is_file():
+                job.started_at = None  # was interrupted: run again
+                self.pending.append(job)
 
     def allowed(self, user_id: int, staff: bool) -> tuple[bool, int]:
         """(allowed, seconds until next slot). Staff is not rate limited."""
@@ -248,38 +335,130 @@ class SandboxManager:
         return True, 0
 
     def position(self) -> int:
-        return self.queue.qsize() + (1 if self.running else 0)
+        return len(self.pending) + len(self.running)
 
-    async def submit(self, job: Job, staff: bool) -> int:
-        self.history[job.user_id].append(time.monotonic())
-        self.queue.put_nowait(job)
-        return self.position()
+    async def submit(self, path: Path, user_id: int, display: str, *, channel_id: int | None = None,
+                     status_id: int | None = None, reply_to_id: int | None = None, guild_id: int | None = None,
+                     requester: dict[str, Any] | None = None, fresh: bool = False) -> Job:
+        job_id = uuid.uuid4().hex[:12]
+        copy = self.dir / f"{job_id}.jar"
+        await asyncio.to_thread(shutil.copyfile, path, copy)  # uploads/ is cleaned after 2 h, the queue may be longer
+        job = Job(job_id, str(copy), user_id, display, channel_id, status_id, reply_to_id, guild_id,
+                  requester or {}, fresh)
+        self.history[user_id].append(time.monotonic())
+        async with self.cond:
+            self.pending.append(job)
+            self._save_queue()
+            self.cond.notify()
+        return job
 
-    async def _run(self, job: "Job") -> dict[str, Any]:
+    def set_status_message(self, job_id: str, status_id: int) -> None:
+        for j in self.pending + list(self.running.values()):
+            if j.id == job_id:
+                j.status_id = status_id
+        self._save_queue()
+
+    async def cancel(self, job_id: str) -> Job | None:
+        async with self.cond:
+            for j in self.pending:
+                if j.id == job_id:
+                    self.pending.remove(j)
+                    self._save_queue()
+                    Path(j.jar).unlink(missing_ok=True)
+                    return j
+        return None
+
+    async def _run(self, job: Job) -> dict[str, Any]:
         name = job.display if job.display.lower().endswith(".jar") else job.display + ".jar"
+        data = await asyncio.to_thread(Path(job.jar).read_bytes)
         if self.remote:
-            return await self._remote_run(job.jar, name)
-        from sandbox import orchestrator
-        return await asyncio.to_thread(orchestrator.run_sandbox, job.jar, runtime=self.bot.cfg.sandbox_runtime,
-                                       seconds=self.bot.cfg.sandbox_seconds, name=name)
+            status, rep = await self._call("POST", "/run", {"seconds": self.bot.cfg.sandbox_seconds, "name": name,
+                                                            "fresh": "1" if job.fresh else None,
+                                                            "requester": json.dumps(job.requester)},
+                                           body=data, timeout=self.bot.cfg.sandbox_seconds + 900)
+            if status != 200:
+                raise RuntimeError(rep.get("error") or f"worker answered HTTP {status}")
+            return rep
+        svc = await self._local_service()
+        return await asyncio.to_thread(svc.run, data, name, seconds=self.bot.cfg.sandbox_seconds,
+                                       requester=job.requester, fresh=job.fresh)
 
     async def _work(self) -> None:
         while True:
-            job = await self.queue.get()
-            self.running = job
+            async with self.cond:
+                await self.cond.wait_for(lambda: bool(self.pending) and self.ready)
+                job = self.pending.pop(0)
+                job.started_at = time.time()
+                self.running[job.id] = job
+                self._save_queue()
             try:
-                await job.on_start()
+                if self.handler:
+                    await self.handler.job_started(job)
                 data = await self._run(job)
                 self.bot.store.incr("stats", "sandbox")
-                await job.on_done(SandboxReport.from_json(data), None)
+                if self.handler:
+                    await self.handler.job_done(job, SandboxReport.from_json(data), None)
             except asyncio.CancelledError:
                 raise
             except Exception as ex:
                 log.exception("sandbox run failed")
                 try:
-                    await job.on_done(None, str(ex))
+                    if self.handler:
+                        await self.handler.job_done(job, None, str(ex))
                 except Exception:
                     log.exception("sandbox callback failed")
             finally:
-                self.running = None
-                self.queue.task_done()
+                self.running.pop(job.id, None)
+                Path(job.jar).unlink(missing_ok=True)
+                self._save_queue()
+
+    # ------------------------------------------------------------------------------ dashboard API
+    def queue_view(self) -> list[dict[str, Any]]:
+        out = []
+        for state, jobs in (("running", list(self.running.values())), ("waiting", list(self.pending))):
+            for j in jobs:
+                out.append({"id": j.id, "state": state, "display": j.display, "user": j.requester.get("user", ""),
+                            "userId": j.user_id, "guild": j.requester.get("guild", ""), "source": j.requester.get("source", ""),
+                            "queuedAt": j.queued_at, "startedAt": j.started_at})
+        return out
+
+    async def live(self) -> dict[str, Any]:
+        if self.remote:
+            status, data = await self._call("GET", "/live", timeout=15)
+            if status != 200:
+                raise RuntimeError(data.get("error") or f"HTTP {status}")
+        else:
+            data = await asyncio.to_thread((await self._local_service()).live)
+        data["queue"] = self.queue_view()
+        return data
+
+    async def history_list(self, limit: int, offset: int, q: str, verdict: str) -> dict[str, Any]:
+        if self.remote:
+            status, data = await self._call("GET", "/history", {"limit": limit, "offset": offset, "q": q or None,
+                                                                "verdict": verdict or None})
+            return data
+        svc = await self._local_service()
+        return await asyncio.to_thread(svc.history.list, limit, offset, q, verdict)
+
+    async def report(self, run_id: str) -> dict[str, Any] | None:
+        if self.remote:
+            status, data = await self._call("GET", "/report", {"id": run_id})
+            return data if status == 200 else None
+        svc = await self._local_service()
+        return await asyncio.to_thread(svc.history.get, run_id)
+
+    async def rerun(self, run_id: str, requester: dict[str, Any]) -> str:
+        if self.remote:
+            status, data = await self._call("POST", "/rerun", {"id": run_id, "requester": json.dumps(requester)})
+            if status != 200:
+                raise RuntimeError(data.get("error") or f"HTTP {status}")
+            return str(data.get("runId"))
+        svc = await self._local_service()
+        return await asyncio.to_thread(svc.rerun, run_id, requester)
+
+    async def forget(self, sha: str) -> int:
+        if self.remote:
+            status, data = await self._call("POST", "/forget", {"sha": sha})
+            return int(data.get("forgotten", 0))
+        svc = await self._local_service()
+        return await asyncio.to_thread(svc.forget, sha)

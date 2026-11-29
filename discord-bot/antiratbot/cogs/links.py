@@ -116,10 +116,10 @@ class Links(commands.Cog):
         self.bot.get_cog("Scan").store_name(sha, name)  # type: ignore[union-attr]
         return final, name
 
-    async def scan_url(self, url: str):
+    async def scan_url(self, url: str, ctx: dict | None = None):
         path, name = await self.download(url)
         scan = self.bot.get_cog("Scan")
-        return await scan.scan_file(path, name), path, name  # type: ignore[union-attr]
+        return await scan.scan_file(path, name, ctx), path, name  # type: ignore[union-attr]
 
     @app_commands.command(name="scan-url", description="Check a mod jar behind a download link (without downloading it yourself)")
     @app_commands.describe(url="Direct download link (Discord, GitHub release, Modrinth, CurseForge, Dropbox …)",
@@ -128,7 +128,8 @@ class Links(commands.Cog):
     async def scan_url_cmd(self, interaction: discord.Interaction, url: str, private: bool = False) -> None:
         await interaction.response.defer(ephemeral=private, thinking=True)
         try:
-            result, path, name = await self.scan_url(url.strip())
+            from .scan import scan_ctx
+            result, path, name = await self.scan_url(url.strip(), scan_ctx(interaction.user, interaction.channel, "/scan-url"))
         except Exception as ex:
             await interaction.followup.send(embed=embeds.scan_error_embed(url[:80], str(ex)), ephemeral=private)
             return
@@ -141,7 +142,8 @@ class Links(commands.Cog):
             result.sha256, self.bot.sandbox.enabled and not auto, community=self.bot.community_link(interaction.guild)),
             ephemeral=private, wait=True)
         if auto:
-            await scan.enqueue(path, name, interaction.user, msg.channel, reply_to=msg)  # type: ignore[union-attr]
+            await scan.enqueue(path, name, interaction.user, msg.channel, reply_to=msg,  # type: ignore[union-attr]
+                               source="/scan-url (auto)")
 
     @commands.Cog.listener()
     async def on_message(self, message: discord.Message) -> None:
@@ -157,7 +159,8 @@ class Links(commands.Cog):
         for url in links:
             try:
                 async with message.channel.typing():
-                    result, path, name = await self.scan_url(url)
+                    from .scan import scan_ctx
+                    result, path, name = await self.scan_url(url, scan_ctx(message.author, message.channel, "link"))
             except Exception as ex:
                 if in_scan_channel:
                     await message.reply(embed=embeds.scan_error_embed(url[:80], str(ex)), mention_author=False)

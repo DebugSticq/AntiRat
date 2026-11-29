@@ -1,6 +1,8 @@
 """All embeds of the bot in one place, so they share one look."""
 from __future__ import annotations
 
+import time
+
 from collections import OrderedDict
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
@@ -173,13 +175,20 @@ def sandbox_embed(rep: "SandboxReport", bot_user: discord.abc.User | None, full:
     if rep.sensitive_files:
         em.add_field(name=f"{e('file')} Sensitive files read", value=_lines(rep.sensitive_files, 6, full),
                      inline=False)
+    if rep.probes:
+        em.add_field(name=f"{e('eye')} Looked for", value=_lines(rep.probes, 5, full), inline=False)
     if rep.processes:
         em.add_field(name=f"{e('process')} Programs started", value=_lines(rep.processes, 5, full), inline=False)
     if rep.persistence:
         em.add_field(name=f"{e('lock')} Persistence / dropped files", value=_lines(rep.persistence, 5, full),
                      inline=False)
+    if rep.timeline and rep.verdict in ("malicious", "suspicious"):
+        em.add_field(name=f"{e('clock')} Timeline", value=_lines(rep.timeline, 6, full), inline=False)
     em.add_field(name="Game", value=rep.game_line, inline=False)
-    return _footer(em, bot_user, f"Isolated sandbox · no internet · {rep.seconds}s · {DISCLAIMER}")
+    note = f"Isolated sandbox · no internet · {rep.seconds}s"
+    if rep.cached_at:
+        note = f"Same file analysed {time.strftime('%Y-%m-%d', time.gmtime(rep.cached_at))} · cached result"
+    return _footer(em, bot_user, f"{note} · {DISCLAIMER}")
 
 
 def _lines(items: list[str], n: int, full: bool) -> str:
@@ -194,8 +203,8 @@ def _lines(items: list[str], n: int, full: bool) -> str:
 def sandbox_queued_embed(filename: str, position: int) -> discord.Embed:
     where = "starting now" if position <= 1 else f"position **{position}** in the queue"
     return discord.Embed(colour=GREY, title=f"{e('queue')}  Sandbox queued",
-                         description=f"**{clip(filename, 80)}** - {where}.\n-# The game runs isolated and offline "
-                                     f"for up to two minutes. You'll get the report here.")
+                         description=f"**{clip(filename, 80)}** - {where}.\n-# The game runs isolated and offline, "
+                                     f"joins a world and is watched for a few minutes. You'll get the report here.")
 
 
 # --------------------------------------------------------------------------------------- lookups

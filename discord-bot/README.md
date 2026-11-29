@@ -19,6 +19,7 @@ layout with one command. Everything uses slash commands.
 | `/about` `/download` `/stats` `/help` | Info, official download, statistics, command list |
 | `/status` | Is everything working (scanner, sandbox, GitHub, VirusTotal) |
 | `/setup` | Admin: creates roles, channels, permissions, AutoMod, server settings and info panels |
+| `/dashboard` | Admins: one-time login link to the admin dashboard (live sandbox runs, history, scans, audit) |
 
 Automatic features:
 * every `.jar` and every download link to a jar (Discord, GitHub, Modrinth, CurseForge, GitLab, Codeberg, Dropbox) is
@@ -110,6 +111,44 @@ SANDBOX_SECRET=<from /etc/antirat-sandbox.env>
 
 Restart the bot; the log shows `Sandbox ready (worker …: gVisor)`.
 
+Options in `/etc/antirat-sandbox.env` (restart the service after changes):
+
+| Setting | Default | |
+|---|---|---|
+| `SANDBOX_PARALLEL` | `1` | runs at the same time - each needs about 3 GB RAM and 2 CPU cores |
+| `SANDBOX_SECONDS` | `120` | time the mod is watched **after** the game is ready (booting does not count) |
+| `SANDBOX_BOOT_SECONDS` | `240` | limit for booting (software rendering is slow) |
+| `SANDBOX_CACHE_DAYS` | `30` | the same file is answered from the history instead of another run (`0` = off) |
+| `SANDBOX_KEEP_JARS_DAYS` / `_MB` | `14` / `2048` | uploaded jars kept for "run again" in the dashboard |
+| `SANDBOX_WINDOWS` | `1` | mods see a Windows profile (see below) |
+| `SANDBOX_WORLD` | `1` | join the prepared world instead of staying on the title screen |
+| `SANDBOX_STATE_DIR` | `/var/lib/antirat-sandbox` | history database and kept jars |
+
+### How the sandbox gets rats to act
+
+Rats try not to be seen. The sandbox counters the usual tricks:
+
+* **World join.** The game joins a small prepared world (generated with the official server when the image is built).
+  Many rats only start once a world or server is joined. The observation time starts when the game is ready.
+* **Time bombs are skipped.** Long `Thread.sleep`, `TimeUnit.sleep`, scheduler and `Timer` delays in mod code are cut
+  to one second, and the mod's clock (`currentTimeMillis`, `nanoTime`) jumps forward by the skipped time - a rat that
+  waits ten minutes acts after a second. Long waits are reported themselves.
+* **Windows profile.** Almost all stealers target Windows. Mods (only mods - never Minecraft or Fabric) see
+  `os.name=Windows 10`, `%APPDATA%`, `%LOCALAPPDATA%`, `%USERPROFILE%`, and a fake profile with decoys at the Windows
+  locations of Discord, Chrome/Edge/Brave/Opera/Firefox, the launchers and wallets - also reachable when a rat glues
+  paths together with backslashes.
+* **Looking counts too.** `exists`, `listFiles`, `Files.readAllBytes` and friends are logged even when the file is
+  missing, so a mod searching for the Discord token store is reported although it found nothing.
+* **Failed program starts.** `powershell.exe`, `cmd.exe` or `java -jar` attempts are reported even though they fail
+  on Linux.
+* **Downloaded code.** The sinkhole answers every `.jar` download with an empty marker jar. If its class is loaded,
+  the mod ran code from the internet. Classes defined by the mod's own class loaders are reported as well.
+* **Encoded loot.** Stolen decoys are found in plain text, Base64, hex, URL-encoding, JSON escapes, gzip/zlib,
+  zip archives and single-byte XOR.
+* **Tamper-proof log.** Every observer event is signed with an HMAC chain; the key is read and deleted before any mod
+  code runs. Forged, changed or deleted events make the run *malicious*, a silent observer makes it *suspicious*.
+* **Timeline.** Every report has a timeline (seconds since start) of what happened when.
+
 ### How the sandbox is isolated
 
 Each run creates fresh containers that are deleted afterwards:
@@ -120,7 +159,7 @@ Each run creates fresh containers that are deleted afterwards:
   unreachable from inside.
 * **Fake internet.** The only other machine on the network is the *sinkhole*: every DNS name resolves to it, it
   answers HTTP/HTTPS with harmless fake responses (a webhook "succeeds", IP lookups return 203.0.113.7) and logs
-  everything. It never forwards anything and never serves files. HTTPS is readable because the game trusts a CA that
+  everything. It never forwards anything; the only file it serves is the empty marker jar. HTTPS is readable because the game trusts a CA that
   is created for this single run.
 * **Hardened runner.** gVisor (`runsc`) kernel isolation, read-only root file system, no Linux capabilities,
   no-new-privileges, non-root user, 3 GB RAM / 2 CPUs / 1024 processes, hard timeout.
@@ -128,18 +167,47 @@ Each run creates fresh containers that are deleted afterwards:
   browser passwords, launcher accounts, wallets and SSH keys. Nothing from the host (bot token, files) enters the
   containers, and the game does not see any sandbox variable.
 * **What is reported.** Decoys found in traffic = stolen (shown with target host); requests to webhooks, Telegram,
-  paste/upload sites, IP lookups and tunnels; reads of the decoy files; started programs; autostart files - each with
-  the mod class that did it (a small Java agent records file/process/socket events and token access).
+  paste/upload sites, IP lookups and tunnels; reads of and searches for the decoy files; started and attempted
+  programs; downloaded code; skipped time bombs; autostart files - each with the mod class that did it (a small Java
+  agent records file/process/socket events and token access) and a timeline.
 
 ### Limits
 
 * Fabric mods for the Minecraft version in the image (26.3 by default; `MC_VERSION=… ./build.sh` for another one).
   Forge mods and mods for other versions are reported as "did not start".
-* Windows-only payloads (`.exe` stage 2) cannot run in Linux - the download attempt is still reported.
-* Rats can wait longer than the run, check for virtual machines or only act on certain servers. *Nothing observed* is
-  not a guarantee; the static scan and AntiRat's runtime protection still apply.
-* The in-game event log comes from the same JVM as the mod and could in theory be tampered with; the network capture
-  happens in a separate container and cannot be faked.
+* Windows-only payloads (`.exe` stage 2) cannot run in Linux - the download and start attempts are still reported.
+* Rats can wait for a specific server or player, or detect the sandbox in ways not covered here. *Nothing observed*
+  is not a guarantee; the static scan and AntiRat's runtime protection still apply.
+* The in-game event log comes from the same JVM as the mod. It is signed, so changes are detected, but a rat that
+  knows this sandbox could stop it from writing; the network capture happens in a separate container and cannot be
+  faked at all.
+* The cache keys on the file's SHA-256 and the detection engine version: a new engine runs every file again.
+
+## 4. Admin dashboard (optional)
+
+A web dashboard inside the bot: **live** sandbox runs (phase, in-game and network events as they happen, game log),
+the bot's queue (with cancel), the **sandbox history** with full reports (timeline, network, files, programs,
+"run again", "don't reuse the cached result"), the **scan history** of all static scans, and an **audit log** with
+the active sessions.
+
+```
+DASHBOARD_ENABLED=true
+DASHBOARD_ADMINS=123456789012345678        # your Discord user ID (empty = bot owner)
+DASHBOARD_URL=https://dash.example.com     # where you open it
+```
+
+Sign in by running `/dashboard` in your server: the bot answers (only visible to you) with a link that works once
+and for two minutes. Security:
+
+* no passwords - Discord proves who you are, `DASHBOARD_ADMINS` decides who may;
+* the link opens a confirmation page and is only spent by its button (link previews cannot use it);
+* sessions are kept on the server (only hashed), end after 2 h idle / 12 h total and can be revoked in *Audit*;
+* HttpOnly + SameSite=Strict cookie (Secure and `__Host-` on HTTPS), CSRF token + Origin check on every action,
+  strict Content-Security-Policy, no framing, login attempts rate limited, every action in the audit log;
+* it listens on `127.0.0.1` by default. **Never expose it without HTTPS**: either a reverse proxy
+  (Caddy: `dash.example.com { reverse_proxy 127.0.0.1:8080 }`), a Cloudflare Tunnel, or `DASHBOARD_TLS_CERT/KEY`.
+  On Pelican allocate a port to the bot server, set `DASHBOARD_BIND=0.0.0.0` and `DASHBOARD_PORT` to it.
+  The dashboard shows a warning banner when it is reachable without HTTPS.
 
 ## Files
 
@@ -147,8 +215,12 @@ Each run creates fresh containers that are deleted afterwards:
 bot.py                  start
 antiratbot/             bot code (cogs = commands, layout.py = server design, embeds.py = all embeds)
 assets/emojis/          custom emojis (pixel art, same style as the mod icon)
-sandbox/orchestrator.py one sandbox run (Docker), also usable as CLI
+antiratbot/dashboard/   admin dashboard (aiohttp server + static page)
+sandbox/orchestrator.py one sandbox run (Docker) and the analysis, also usable as CLI
+sandbox/service.py      parallel runs, result cache, history database, live view
 sandbox/worker.py       HTTP service on the host for the bot inside Pelican
+sandbox/runner/selftest observer self-test, run while the image is built
+tests/                  python -m unittest discover -s tests
 sandbox/runner/         sandbox image: prepare.py (downloads MC/Fabric), launch.py (decoys + game), Observe.java
 sandbox/sinkhole/       fake DNS/HTTP/HTTPS server
 sandbox/install-host.sh host installation (gVisor, firewall, service)

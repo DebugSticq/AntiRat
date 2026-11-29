@@ -43,7 +43,9 @@ class Report(commands.Cog):
         scan: ScanResult | None = None
         if attachment is not None and attachment.filename.lower().endswith(".jar"):
             try:
-                scan, _ = await self.bot.get_cog("Scan").scan_attachment(attachment)  # type: ignore[union-attr]
+                from .scan import scan_ctx
+                scan, _ = await self.bot.get_cog("Scan").scan_attachment(  # type: ignore[union-attr]
+                    attachment, scan_ctx(interaction.user, interaction.channel, "report"))
                 data["sha256"] = data.get("sha256") or scan.sha256
             except Exception as ex:
                 log.warning("report scan failed: %s", ex)

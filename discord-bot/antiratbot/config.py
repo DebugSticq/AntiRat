@@ -50,10 +50,18 @@ class Config:
     sandbox_auto: bool
     sandbox_url: str
     sandbox_secret: str
+    sandbox_parallel: int
     virustotal_key: str
     link_scan: bool
     public_mode: bool
     community_invite: str
+    dashboard_enabled: bool
+    dashboard_bind: str
+    dashboard_port: int
+    dashboard_url: str
+    dashboard_admins: tuple[int, ...]
+    dashboard_tls_cert: str
+    dashboard_tls_key: str
 
     @property
     def max_jar_bytes(self) -> int:
@@ -88,4 +96,13 @@ class Config:
             link_scan=_bool("LINK_SCAN", True),
             public_mode=_bool("PUBLIC_MODE", False),
             community_invite=_invite(os.environ.get("COMMUNITY_INVITE", "https://discord.gg/ySzwkwPMbE")),
+            sandbox_parallel=max(1, min(8, _int("SANDBOX_PARALLEL", 1))),
+            dashboard_enabled=_bool("DASHBOARD_ENABLED", False),
+            dashboard_bind=os.environ.get("DASHBOARD_BIND", "127.0.0.1").strip() or "127.0.0.1",
+            dashboard_port=_int("DASHBOARD_PORT", 8080),
+            dashboard_url=os.environ.get("DASHBOARD_URL", "").strip().rstrip("/"),
+            dashboard_admins=tuple(int(x) for x in os.environ.get("DASHBOARD_ADMINS", "").replace(" ", "").split(",")
+                                   if x.isdigit()),
+            dashboard_tls_cert=os.environ.get("DASHBOARD_TLS_CERT", "").strip(),
+            dashboard_tls_key=os.environ.get("DASHBOARD_TLS_KEY", "").strip(),
         )

@@ -21,6 +21,9 @@ PrivateTmp=false
 ProtectSystem=strict
 ProtectHome=true
 ReadWritePaths=/tmp
+# History database (SQLite) and kept jars: /var/lib/antirat-sandbox, owned by the service user
+StateDirectory=antirat-sandbox
+StateDirectoryMode=0700
 ProtectKernelTunables=true
 ProtectKernelModules=true
 ProtectControlGroups=true
