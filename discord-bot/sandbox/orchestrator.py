@@ -385,9 +385,9 @@ def run_sandbox(jar: Path, *, runtime: str = "runsc", seconds: int = 120, extra_
                 net)
 
         common = ["--network", net, "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-                  "--label", "antirat-sandbox=1", "--log-driver", "none"]
+                  "--label", "antirat-sandbox=1"]
         # The sinkhole only parses network traffic (it never runs the mod) and needs low ports -> default runtime.
-        _docker("run", "-d", "--name", sink_name, *common, "--ip", sink_ip,
+        _docker("run", "-d", "--name", sink_name, *common, "--log-driver", "none", "--ip", sink_ip,
                 "--runtime", os.environ.get("SANDBOX_SINKHOLE_RUNTIME", "runc"), "--user", "10002:10002", "--memory", "256m", "--pids-limit", "128",
                 "--cpus", "0.5", "--tmpfs", "/tmp:size=64m,noexec,nosuid,mode=1777",
                 "--sysctl", "net.ipv4.ip_unprivileged_port_start=0",
@@ -405,7 +405,9 @@ def run_sandbox(jar: Path, *, runtime: str = "runsc", seconds: int = 120, extra_
         # Own resolv.conf: every name is resolved by the sinkhole (bypasses Docker's embedded DNS completely).
         (work / "resolv.conf").write_text(f"nameserver {sink_ip}\noptions ndots:0 attempts:1 timeout:2\n")
         os.chmod(work / "resolv.conf", 0o444)
+        # The runner's own output (launcher errors, not the game) is kept small and read back for the report.
         _docker("run", "-d", "--name", runner_name, *common, "--ip", runner_ip,
+                "--log-driver", "json-file", "--log-opt", "max-size=1m", "--log-opt", "max-file=1",
                 "-v", f"{work / 'resolv.conf'}:/etc/resolv.conf:ro",
                 "--runtime", runtime, "--user", "10001:10001", "--memory", "3g", "--memory-swap", "3g",
                 "--cpus", "2", "--pids-limit", "1024", "--ulimit", "nofile=8192:8192", "--shm-size", "256m",
@@ -419,10 +421,13 @@ def run_sandbox(jar: Path, *, runtime: str = "runsc", seconds: int = 120, extra_
             _docker("wait", runner_name, timeout=seconds + boot + 120)
         except subprocess.TimeoutExpired:
             pass
+        runner = runner_state(runner_name, canaries)
         _docker("rm", "-f", runner_name, check=False)
         progress("analysing", work)
         time.sleep(1)  # let the sinkhole write its last lines
-        report = build_report(jar, work, canaries, seconds, time.time() - started, log_key=log_key)
+        report = build_report(jar, work, canaries, seconds, time.time() - started, log_key=log_key, runner=runner)
+        if report.get("modName") in ("", jar.name):
+            report["modName"] = display
         report["runId"] = run_id
         report["engine"] = ENGINE
         report["file"] = display
@@ -436,6 +441,24 @@ def run_sandbox(jar: Path, *, runtime: str = "runsc", seconds: int = 120, extra_
             print(f"kept run folder: {work}", file=sys.stderr)
         else:
             shutil.rmtree(work, ignore_errors=True)
+
+
+def runner_state(name: str, canaries: dict[str, str]) -> dict[str, Any]:
+    """Exit code, Docker error and the last lines of the runner's own output (decoy values masked)."""
+    out: dict[str, Any] = {}
+    try:
+        st = _docker("inspect", "-f", "{{.State.ExitCode}}|{{.State.OOMKilled}}|{{.State.Error}}", name, check=False,
+                     timeout=20).stdout.strip()
+        code, oom, err = (st.split("|", 2) + ["", "", ""])[:3]
+        out = {"exitCode": int(code) if code.lstrip("-").isdigit() else None, "oom": oom == "true", "error": err[:300]}
+        logs = _docker("logs", "--tail", "40", name, check=False, timeout=20)
+        text = (logs.stdout + logs.stderr)[-6000:]
+        for secret in canaries.values():
+            text = text.replace(secret, "•••")
+        out["log"] = [l[:300] for l in text.splitlines() if l.strip()][-40:]
+    except Exception as ex:
+        out["error"] = f"could not inspect the runner: {ex}"[:300]
+    return out
 
 
 def _wait_for(cond, timeout: float) -> None:
@@ -658,7 +681,8 @@ def _short_by(by: str) -> str:
 
 
 def build_report(jar: Path, work: Path, canaries: dict[str, str], seconds: int, took: float,
-                 log_key: bytes | None = None) -> dict[str, Any]:
+                 log_key: bytes | None = None, runner: dict[str, Any] | None = None) -> dict[str, Any]:
+    runner = runner or {}
     events = _read_jsonl(work / "out" / "events.jsonl")
     sink = _read_jsonl(work / "log" / "sinkhole.jsonl")
     status = {}
@@ -843,6 +867,12 @@ def build_report(jar: Path, work: Path, canaries: dict[str, str], seconds: int, 
         else:
             why = "missing dependency or other Minecraft version"
         verdict, summary = "failed", f"Fabric could not load the mod ({why}), so its code never ran."
+    elif not status and (runner.get("log") or runner.get("error") or runner.get("oom")):
+        why = ("out of memory" if runner.get("oom") else runner.get("error")
+               or next((l for l in reversed(runner.get("log", [])) if l.strip()), ""))
+        crash = f"Sandbox runner stopped right away (exit {runner.get('exitCode')}): {why}"[:400]
+        verdict, summary = "failed", "The sandbox runner failed before the game started - this is a sandbox problem, " \
+                                     "not the mod's. Staff: see the runner log in the dashboard."
     elif not started_ok or (not status.get("reachedTitle") and not reasons_sus and not token_reads):
         verdict, summary = "failed", "The game did not start properly, so the mod could not be observed." + (
             f" ({crash[:200]})" if crash else "")
@@ -867,8 +897,9 @@ def build_report(jar: Path, work: Path, canaries: dict[str, str], seconds: int, 
                  "worldJoined": bool(status.get("worldJoined")), "world": bool(status.get("world")),
                  "bootSeconds": status.get("bootSeconds"), "titleAt": status.get("titleAt"), "worldAt": status.get("worldAt"),
                  "observedSeconds": status.get("observeSeconds"), "ranSeconds": status.get("ranSeconds"),
-                 "crash": status.get("crash", ""), "crashDetails": details, "gl": status.get("gl", ""),
-                 "backend": status.get("backend", ""), "exitCode": status.get("exitCode")},
+                 "crash": crash, "crashDetails": details, "gl": status.get("gl", ""),
+                 "backend": status.get("backend", ""), "exitCode": status.get("exitCode"),
+                 "runner": runner},
     }
 
 

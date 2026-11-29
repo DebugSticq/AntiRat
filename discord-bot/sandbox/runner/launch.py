@@ -374,5 +374,25 @@ def main() -> int:
     return 0
 
 
+def safe_main() -> int:
+    """Any launcher error ends up in status.json and launcher-error.txt, so the report can say what went wrong."""
+    try:
+        return main()
+    except Exception:
+        import traceback
+        tb = traceback.format_exc()
+        print(tb, file=sys.stderr, flush=True)
+        try:
+            OUT.mkdir(parents=True, exist_ok=True)
+            (OUT / "launcher-error.txt").write_text(tb[-20000:])
+            status["crash"] = "Sandbox launcher error: " + tb.strip().splitlines()[-1][:300]
+            status["crashDetails"] = [l.strip()[:300] for l in tb.strip().splitlines()[-6:-1]]
+            status["phase"] = "done"
+            save_status()
+        except Exception:
+            pass
+        return 1
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(safe_main())
