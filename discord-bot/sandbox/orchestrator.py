@@ -49,7 +49,7 @@ DOCKER = os.environ.get("SANDBOX_DOCKER", "docker")
 MAX_EVENTS_BYTES = 20 * 1024 * 1024
 PREFIX = "antirat-sb-"
 # Bump when detection changes: cached results of older engines are not reused.
-ENGINE = "4"
+ENGINE = "5"
 BOOT_SECONDS = int(os.environ.get("SANDBOX_BOOT_SECONDS", "240"))
 
 # Hosts the game itself talks to (the decoy token going there is expected, not theft).
@@ -370,6 +370,7 @@ def run_sandbox(jar: Path, *, runtime: str = "runsc", seconds: int = 120, extra_
             os.chmod(work / d, 0o777)
         canaries = make_canaries()
         (work / "canaries.json").write_text(json.dumps(canaries))
+        aes_key = secrets.token_bytes(32)  # the decoy "Local State" key (Chrome/Discord AES-GCM), see runner/decoys.py
         # Key for the observer's HMAC chain: read and deleted by the agent before any mod code runs.
         log_key = secrets.token_bytes(32)
         (work / "key").mkdir()
@@ -407,7 +408,7 @@ def run_sandbox(jar: Path, *, runtime: str = "runsc", seconds: int = 120, extra_
                "SB_REFRESH": canaries["launcher refresh token"], "SB_SEED": canaries["wallet seed"],
                "SB_COOKIE": canaries["browser cookie"], "SB_CARD": canaries["credit card"],
                "SB_WALLETKEY": canaries["wallet private key"], "SB_IMAGE": canaries["seed phrase picture"],
-               "SB_STEAM": canaries["Steam login"],
+               "SB_STEAM": canaries["Steam login"], "SB_AESKEY": aes_key.hex(),
                "SB_USERNAME": "Player" + str(random.randint(100, 9999))}
         env_args = [x for k, v in env.items() for x in ("-e", f"{k}={v}")]
         # Own resolv.conf: every name is resolved by the sinkhole (bypasses Docker's embedded DNS completely).
@@ -433,7 +434,8 @@ def run_sandbox(jar: Path, *, runtime: str = "runsc", seconds: int = 120, extra_
         _docker("rm", "-f", runner_name, check=False)
         progress("analysing", work)
         time.sleep(1)  # let the sinkhole write its last lines
-        report = build_report(jar, work, canaries, seconds, time.time() - started, log_key=log_key, runner=runner)
+        report = build_report(jar, work, canaries, seconds, time.time() - started, log_key=log_key, runner=runner,
+                              aes_key=aes_key)
         if report.get("modName") in ("", jar.name):
             report["modName"] = display
         report["runId"] = run_id
@@ -582,6 +584,29 @@ def _needles(secret: str) -> set[bytes]:
     return {v.rstrip(b"=") for v in out} | out
 
 
+def _decrypt_v10(blobs: list[bytes], key: bytes | None, canaries: dict[str, str]) -> list[bytes]:
+    """Stolen Windows browser/Discord files hold our decoys AES-GCM encrypted ("v10" + nonce + ciphertext + tag):
+    decrypt every candidate with the run's key so a raw copy of Cookies or Login Data is recognised too."""
+    if not key:
+        return []
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    gcm, out = AESGCM(key), []
+    lengths = sorted({len(v.encode()) for v in canaries.values()} | {len(v.encode()) + 32 for v in canaries.values()})
+    for b in blobs:
+        for m in list(re.finditer(rb"v10", b))[:400]:
+            start = m.end()
+            for n in lengths:
+                chunk = b[start:start + 12 + n + 16]
+                if len(chunk) < 12 + n + 16:
+                    continue
+                try:
+                    out.append(gcm.decrypt(chunk[:12], chunk[12:], None))
+                    break
+                except Exception:
+                    continue
+    return out
+
+
 def _contains(blobs: list[bytes], secret: str) -> bool:
     needles = [n for n in _needles(secret) if len(n) >= 12]
     if any(n in b for b in blobs for n in needles):
@@ -699,7 +724,8 @@ def _short_by(by: str) -> str:
 
 
 def build_report(jar: Path, work: Path, canaries: dict[str, str], seconds: int, took: float,
-                 log_key: bytes | None = None, runner: dict[str, Any] | None = None) -> dict[str, Any]:
+                 log_key: bytes | None = None, runner: dict[str, Any] | None = None,
+                 aes_key: bytes | None = None) -> dict[str, Any]:
     runner = runner or {}
     events = _read_jsonl(work / "out" / "events.jsonl")
     sink = _read_jsonl(work / "log" / "sinkhole.jsonl")
@@ -731,6 +757,7 @@ def build_report(jar: Path, work: Path, canaries: dict[str, str], seconds: int, 
             except Exception:
                 body = b""
             blob = _payloads(body + b"\n" + json.dumps(e.get("headers", {})).encode() + b"\n" + str(e.get("path", "")).encode())
+            blob += _decrypt_v10(blob, aes_key, canaries)
             host = str(e.get("host", ""))
             game = bool(GAME_HOSTS.search(host))
             for what, secret in canaries.items():
@@ -757,7 +784,7 @@ def build_report(jar: Path, work: Path, canaries: dict[str, str], seconds: int, 
 
     # ---- in-game observations (observer agent)
     token_reads, files, procs, drops, sockets, errors = [], [], [], [], [], []
-    probes, execs, delays, env_reads, stage2, loaders = [], [], [], [], [], []
+    probes, execs, delays, env_reads, stage2, loaders, dpapi = [], [], [], [], [], [], []
     for e in events:
         t = e.get("type")
         by = e.get("by") or ""
@@ -801,6 +828,10 @@ def build_report(jar: Path, work: Path, canaries: dict[str, str], seconds: int, 
                 tl(rel, "delay", f"{_short_by(by)} wanted to wait {ms // 1000}s ({e.get('kind')}) - skipped", "warn")
         elif t == "env":
             env_reads.append({"what": e.get("what"), "by": by})
+        elif t == "dpapi":
+            dpapi.append({"by": by, "decoy": bool(e.get("decoy")), "direct": bool(e.get("direct"))})
+            tl(rel, "dpapi", f"{_short_by(by)} decrypted Windows-protected data (DPAPI"
+               + (", the decoy browser/Discord key" if e.get("decoy") else "") + ")", "bad")
         elif t == "stage2":
             stage2.append({"class": e.get("class"), "loader": e.get("loader")})
             tl(rel, "stage2", "ran code it downloaded (sandbox marker class was loaded)", "bad")
@@ -832,6 +863,10 @@ def build_report(jar: Path, work: Path, canaries: dict[str, str], seconds: int, 
         reasons_bad.append(("started " if any(p in procs for p in shell) else "tried to start ") + ", ".join(names[:5]))
     if stage2:
         reasons_bad.append("ran code it downloaded")
+    if any(not d["direct"] for d in dpapi):
+        reasons_bad.append("decrypted Windows-protected browser/Discord keys (DPAPI)")
+    elif dpapi:
+        reasons_sus.append("contains code that decrypts Windows-protected data (DPAPI)")
     persist = [d for d in drops if PERSIST.search(d)]
     if persist:
         reasons_bad.append("wrote autostart/persistence files")
@@ -907,7 +942,7 @@ def build_report(jar: Path, work: Path, canaries: dict[str, str], seconds: int, 
         "canariesSent": canaries_sent, "http": http[:200], "dns": dns[:200], "tcp": tcp[:50],
         "files": files[:100], "probes": probes[:100], "processes": procs[:50], "execs": execs[:50],
         "delays": sorted(delays, key=lambda d: -d["ms"])[:30], "envReads": env_reads[:30], "stage2": stage2[:10],
-        "loaders": loaders[:10], "drops": drops[:100], "sockets": sockets[:100],
+        "loaders": loaders[:10], "dpapi": dpapi[:10], "drops": drops[:100], "sockets": sockets[:100],
         "tlsErrors": tls_errors, "observerErrors": errors[:10], "timeline": timeline[:300],
         "observer": {"signed": chain["signed"], "intact": chain["ok"], "problems": chain["problems"][:5],
                      "events": chain["events"], "maxGapSeconds": round(chain["maxGap"], 1), "tampered": tampered},
@@ -966,6 +1001,7 @@ def live_view(work: Path) -> dict[str, Any]:
                 "process": f"started {e.get('cmd')}", "exec": f"tried to run {e.get('cmd')}",
                 "delay": f"wait {int(e.get('ms') or 0) // 1000}s skipped", "env": f"read {e.get('what')}",
                 "stage2": "ran downloaded code (marker)", "loader": f"own class loader {e.get('loader')}",
+                "dpapi": "decrypted Windows-protected data (DPAPI)",
                 "socket": f"socket {e.get('host') or e.get('address')}:{e.get('port')}",
                 "error": f"observer: {e.get('what')}"}.get(t, t)
         feed.append({"t": _rel(e.get("t"), None), "src": "game", "kind": t, "text": str(text)[:240], "by": _short_by(e.get("by", ""))})

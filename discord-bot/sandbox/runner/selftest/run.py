@@ -19,7 +19,7 @@ def main() -> int:
     work = Path(tempfile.mkdtemp(prefix="observe-test-"))
     (work / "c").mkdir()
     (work / "m").mkdir()
-    subprocess.run(["javac", "-nowarn", "-d", str(work / "c"), str(HERE / "Rat.java")], check=True)
+    subprocess.run(["javac", "-nowarn", "-d", str(work / "c"), str(HERE / "Rat.java"), str(HERE / "Crypt32Util.java")], check=True)
     subprocess.run(["javac", "-nowarn", "-d", str(work / "m"), str(HERE / "Stage2.java")], check=True)
     home = work / "home"
     (home / "win" / "AppData" / "Roaming" / "discord" / "Local Storage" / "leveldb").mkdir(parents=True)
@@ -35,11 +35,13 @@ def main() -> int:
     evs = [json.loads(l) for l in lines]
     types = {e["type"] for e in evs}
     problems = []
-    for want in ("start", "delay", "env", "probe", "exec", "stage2", "loader", "end"):
+    for want in ("start", "delay", "env", "probe", "exec", "stage2", "loader", "dpapi", "end"):
         if want not in types:
             problems.append(f"no '{want}' event")
     if "virtual elapsed s=900" not in out.stdout:
         problems.append("clock skew not applied")
+    if "dpapi=[7, 7, 7]" not in out.stdout:
+        problems.append("DPAPI emulation not applied")
     if "trailing listFiles=1" not in out.stdout:
         problems.append("backslash path not normalised")
     if "os=Windows 10" not in out.stdout:

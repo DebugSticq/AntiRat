@@ -152,6 +152,28 @@ class AnalysisTest(unittest.TestCase):
         self.assertEqual({p["what"] for p in r["probes"]}, {"wallet extension", "Steam login"})
         self.assertEqual(r["verdict"], "malicious")
 
+    def test_encrypted_windows_files_and_dpapi(self):
+        sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "sandbox" / "runner"))
+        import decoys
+        key = os.urandom(32)
+        cookies = decoys.chrome_cookies(CANARIES["browser cookie"], key)
+        self.assertNotIn(CANARIES["browser cookie"].encode(), cookies)  # only encrypted, like on Windows
+        token = decoys.discord_encrypted(key, CANARIES["Discord token"])
+        sink = [{"type": "http", "method": "POST", "host": "evil.example", "path": "/up", "tag": "",
+                 "body": base64.b64encode(cookies + b"\n" + token.encode()).decode(), "bodyLen": 1, "t": START + 95}]
+        events = [{"type": "start", "epoch": int(START * 1000), "signed": True, "t": 0},
+                  {"type": "dpapi", "bytes": 300, "decoy": True, "by": "x.Y.z", "t": 90000}]
+        work = make_work(self.tmp, events, sink, STATUS_OK, self.key)
+        r = orchestrator.build_report(Path("mod.jar"), work, CANARIES, 120, 130.0, log_key=self.key, aes_key=key)
+        whats = {c["what"] for c in r["canariesSent"]}
+        self.assertIn("browser cookie", whats)
+        self.assertIn("Discord token", whats)
+        self.assertIn("decrypted Windows-protected browser/Discord keys (DPAPI)", r["summary"])
+        state = json.loads(decoys.local_state(key))
+        blob = base64.b64decode(state["os_crypt"]["encrypted_key"])
+        self.assertTrue(blob.startswith(b"DPAPI"))
+        self.assertEqual(blob[blob.index(b"ARSB") + 4:], key)
+
     def test_tampered_log(self):
         events = [{"type": "start", "epoch": int(START * 1000), "signed": True, "t": 0},
                   {"type": "hb", "t": 5000}, {"type": "hb", "t": 10000}]

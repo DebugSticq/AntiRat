@@ -144,6 +144,11 @@ Rats try not to be seen. The sandbox counters the usual tricks:
   Armory, Wasabi, Coinomi, Monero, Binance), "screenshots" of seed phrases on Desktop/Pictures/OneDrive and Steam
   logins (`loginusers.vdf`, `config.vdf`, `ssfn`). Every decoy contains a canary of its own, so the report says
   exactly what left the machine - even inside a zip or a picture.
+* **Real Windows encryption.** Like on a real PC, Chrome/Edge/Brave/Opera and the Discord app keep the decoys
+  AES-GCM encrypted (`v10…`, `dQw4w9WgXcQ:…`) with the key in `Local State`, wrapped by Windows DPAPI. The observer
+  answers JNA's `Crypt32Util.cryptUnprotectData` for these files with the decoy key, so a stealer's decryption works -
+  and the DPAPI call itself is reported (no normal mod unwraps browser keys). The sinkhole also answers the Discord,
+  Roblox and Steam APIs stealers use to check stolen accounts.
 * **Looking counts too.** `exists`, `listFiles`, `Files.readAllBytes` and friends are logged even when the file is
   missing, so a mod searching for the Discord token store is reported although it found nothing.
 * **Failed program starts.** `powershell.exe`, `cmd.exe` or `java -jar` attempts are reported even though they fail

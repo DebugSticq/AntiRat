@@ -41,7 +41,7 @@ def _sqlite(build: Callable[[sqlite3.Connection], None]) -> bytes:
         os.unlink(name)
 
 
-def chrome_cookies(cookie: str) -> bytes:
+def chrome_cookies(cookie: str, key: bytes | None = None) -> bytes:
     def build(con: sqlite3.Connection) -> None:
         con.execute("CREATE TABLE meta(key LONGVARCHAR NOT NULL UNIQUE PRIMARY KEY, value LONGVARCHAR)")
         con.executemany("INSERT INTO meta VALUES (?,?)", [("version", "21"), ("last_compatible_version", "21")])
@@ -55,12 +55,13 @@ def chrome_cookies(cookie: str) -> bytes:
                 (".twitch.tv", "auth-token", cookie[:30]), (".minecraft.net", "bearer_token", cookie),
                 (".coinbase.com", "login-session", cookie), (".steamcommunity.com", "steamLoginSecure", "7656119" + cookie[:40])]
         t = 13350000000000000
+        # Windows Chrome keeps value empty and only the AES-GCM encrypted_value; plain copies stay for Linux stealers
         con.executemany("INSERT INTO cookies VALUES (?,?,'',?,?,?,'/',?,1,1,?,1,1,1,0,2,443,?)",
-                        [(t, h, n, v, b"v10" + v.encode(), t + 10**15, t, t) for h, n, v in rows])
+                        [(t, h, n, "" if key else v, v10(key, v) if key else v.encode(), t + 10**15, t, t) for h, n, v in rows])
     return _sqlite(build)
 
 
-def chrome_web_data(email: str, card: str) -> bytes:
+def chrome_web_data(email: str, card: str, key: bytes | None = None) -> bytes:
     def build(con: sqlite3.Connection) -> None:
         con.execute("CREATE TABLE autofill (name VARCHAR, value VARCHAR, value_lower VARCHAR, date_created INTEGER,"
                     " date_last_used INTEGER, count INTEGER)")
@@ -69,7 +70,7 @@ def chrome_web_data(email: str, card: str) -> bytes:
         con.execute("CREATE TABLE credit_cards (guid VARCHAR PRIMARY KEY, name_on_card VARCHAR, expiration_month INTEGER,"
                     " expiration_year INTEGER, card_number_encrypted BLOB, date_modified INTEGER, origin VARCHAR)")
         con.execute("INSERT INTO credit_cards VALUES (?,?,?,?,?,1730000000,'')",
-                    (str(uuid.uuid4()), "Max Player", 9, 2029, b"v10" + card.encode()))
+                    (str(uuid.uuid4()), "Max Player", 9, 2029, v10(key, card) if key else card.encode()))
     return _sqlite(build)
 
 
@@ -132,8 +133,9 @@ def build(put: Put, c: dict[str, str], windows: bool) -> None:
     """put(root, parts, data) with root one of: roaming, local, home (Windows) / home (Linux) / steam."""
     cookie, card, key, image, steam = c["cookie"], c["card"], c["walletkey"], c["image"], c["steam"]
     seed, pw = c["seed"], c["password"]
+    aes = bytes.fromhex(c["aeskey"]) if windows and c.get("aeskey") else None
     email = "player.sandbox@gmail.com"
-    cookies, webdata, history = chrome_cookies(cookie), chrome_web_data(email, card), chrome_history()
+    cookies, webdata, history = chrome_cookies(cookie, aes), chrome_web_data(email, card, aes), chrome_history()
     vault = json.dumps({"KeyringController": {"vault": json.dumps({"data": key, "iv": uuid.uuid4().hex,
                                                                    "salt": uuid.uuid4().hex})}})
     wallet_dat = b"\x00\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00\x00b1\x05\x00\x09\x00\x00\x00\x00\x00\x00\x00\x00" \
@@ -149,6 +151,9 @@ def build(put: Put, c: dict[str, str], windows: bool) -> None:
                                                        "microsoft-edge", "opera")]
     for root, base in browsers:
         prof = base if base[-1] == "Opera Stable" else base + ["Default"]
+        if windows:
+            put(root, base + ["Local State"], local_state(aes))
+            put(root, prof + ["Login Data"], login_data(aes, pw))
         put(root, prof + ["Network", "Cookies"], cookies)
         put(root, prof + ["Cookies"], cookies)
         put(root, prof + ["Web Data"], webdata)
@@ -207,3 +212,116 @@ def build(put: Put, c: dict[str, str], windows: bool) -> None:
     put(sroot, sbase + ["config", "loginusers.vdf"], vdf)
     put(sroot, sbase + ["config", "config.vdf"], config)
     put(sroot, sbase + ["ssfn4829173650183746"], b"\x01\x00" + steam.encode() + os.urandom(1024))
+
+
+# ------------------------------------------------------------------------------------- Windows encryption
+# Chrome and the Discord desktop app protect secrets with AES-256-GCM ("v10" + 12-byte nonce + ciphertext + tag).
+# The AES key sits in "Local State" (os_crypt.encrypted_key = base64("DPAPI" + DPAPI blob)). On Windows only DPAPI can
+# unwrap it; in the sandbox the observer answers Crypt32Util.cryptUnprotectData for our blobs with the key after the
+# "ARSB" marker. Pure-Python AES-GCM because the runner image has no crypto library.
+
+_SBOX = bytes.fromhex(
+    "637c777bf26b6fc53001672bfed7ab76ca82c97dfa5947f0add4a2af9ca472c0b7fd9326363ff7cc34a5e5f171d8311504c723c31896059a07"
+    "1280e2eb27b27509832c1a1b6e5aa0523bd6b329e32f8453d100ed20fcb15b6acbbe394a4c58cfd0efaafb434d338545f9027f503c9fa851a3"
+    "408f929d38f5bcb6da2110fff3d2cd0c13ec5f974417c4a77e3d645d197360814fdc222a908846eeb814de5e0bdbe0323a0a4906245cc2d3ac"
+    "629195e479e7c8376d8dd54ea96c56f4ea657aae08ba78252e1ca6b4c6e8dd741f4bbd8b8a703eb5664803f60e613557b986c11d9ee1f89811"
+    "69d98e949b1e87e9ce5528df8ca1890dbfe6426841992d0fb054bb16")
+
+
+def _xt(a: int) -> int:
+    return ((a << 1) ^ 0x1B) & 0xFF if a & 0x80 else a << 1
+
+
+def _expand(key: bytes) -> list[list[int]]:
+    nk, rounds = len(key) // 4, len(key) // 4 + 6
+    w = [list(key[i:i + 4]) for i in range(0, len(key), 4)]
+    rcon = 1
+    for i in range(nk, 4 * (rounds + 1)):
+        t = list(w[i - 1])
+        if i % nk == 0:
+            t = [_SBOX[b] for b in t[1:] + t[:1]]
+            t[0] ^= rcon
+            rcon = _xt(rcon)
+        elif nk > 6 and i % nk == 4:
+            t = [_SBOX[b] for b in t]
+        w.append([a ^ b for a, b in zip(w[i - nk], t)])
+    return [sum(w[r * 4:r * 4 + 4], []) for r in range(rounds + 1)]
+
+
+def _encrypt_block(rk: list[list[int]], block: bytes) -> bytes:
+    s = [b ^ k for b, k in zip(block, rk[0])]
+    for r in range(1, len(rk)):
+        s = [_SBOX[b] for b in s]
+        s = [s[(i + 4 * (i % 4)) % 16] for i in range(16)]  # ShiftRows (column-major state)
+        if r != len(rk) - 1:
+            out = []
+            for c in range(4):
+                a = s[4 * c:4 * c + 4]
+                t = a[0] ^ a[1] ^ a[2] ^ a[3]
+                out += [a[i] ^ t ^ _xt(a[i] ^ a[(i + 1) % 4]) for i in range(4)]
+            s = out
+        s = [b ^ k for b, k in zip(s, rk[r])]
+    return bytes(s)
+
+
+def _gmul(x: int, y: int) -> int:
+    z, v = 0, y
+    for i in range(127, -1, -1):
+        if (x >> i) & 1:
+            z ^= v
+        v = (v >> 1) ^ (0xE1 << 120) if v & 1 else v >> 1
+    return z
+
+
+def aes_gcm_encrypt(key: bytes, nonce: bytes, plaintext: bytes) -> bytes:
+    """AES-GCM (12-byte nonce, no associated data) -> ciphertext + 16-byte tag."""
+    rk = _expand(key)
+    h = int.from_bytes(_encrypt_block(rk, b"\x00" * 16), "big")
+    j0 = nonce + b"\x00\x00\x00\x01"
+    out = bytearray()
+    for i in range(0, len(plaintext), 16):
+        ctr = nonce + (2 + i // 16).to_bytes(4, "big")
+        ks = _encrypt_block(rk, ctr)
+        out += bytes(a ^ b for a, b in zip(plaintext[i:i + 16], ks))
+    g = 0
+    padded = bytes(out) + b"\x00" * (-len(out) % 16)
+    for i in range(0, len(padded), 16):
+        g = _gmul(g ^ int.from_bytes(padded[i:i + 16], "big"), h)
+    g = _gmul(g ^ (len(out) * 8), h)
+    tag = int.from_bytes(_encrypt_block(rk, j0), "big") ^ g
+    return bytes(out) + tag.to_bytes(16, "big")
+
+
+DPAPI_HEADER = bytes.fromhex("01000000d08c9ddf0115d1118c7a00c04fc297eb")
+
+
+def local_state(key: bytes) -> str:
+    """Chrome/Discord "Local State" whose os_crypt key is our fake DPAPI blob (marker "ARSB" + AES key)."""
+    import base64
+    blob = b"DPAPI" + DPAPI_HEADER + b"\x01\x00\x00\x00ARSB" + key
+    return json.dumps({"os_crypt": {"encrypted_key": base64.b64encode(blob).decode(), "audit_enabled": True},
+                       "browser": {"enabled_labs_experiments": []}, "profile": {"info_cache": {"Default": {"name": "Person 1"}}}})
+
+
+def v10(key: bytes, plaintext: str) -> bytes:
+    nonce = os.urandom(12)
+    return b"v10" + nonce + aes_gcm_encrypt(key, nonce, plaintext.encode())
+
+
+def discord_encrypted(key: bytes, token: str) -> str:
+    import base64
+    return "dQw4w9WgXcQ:" + base64.b64encode(v10(key, token)).decode()
+
+
+def login_data(key: bytes | None, password: str) -> bytes:
+    def build(con: sqlite3.Connection) -> None:
+        con.execute("CREATE TABLE logins (origin_url VARCHAR NOT NULL, action_url VARCHAR, username_element VARCHAR,"
+                    " username_value VARCHAR, password_element VARCHAR, password_value BLOB, signon_realm VARCHAR NOT NULL,"
+                    " date_created INTEGER NOT NULL, times_used INTEGER, id INTEGER PRIMARY KEY AUTOINCREMENT)")
+        for site in ("https://accounts.google.com/", "https://login.live.com/", "https://discord.com/login",
+                     "https://www.roblox.com/login", "https://store.steampowered.com/login/"):
+            value = v10(key, password) if key else password.encode()
+            con.execute("INSERT INTO logins (origin_url, action_url, username_element, username_value, password_element,"
+                        " password_value, signon_realm, date_created, times_used) VALUES (?,?,'email',?,'password',?,?,"
+                        "13300000000000000,12)", (site, site, "player.sandbox@gmail.com", value, site))
+    return _sqlite(build)

@@ -228,7 +228,38 @@ MARKER_JAR = marker_jar()
 JAR_PATH = re.compile(r"\.jar(\?|#|$)", re.I)
 
 
+FAKE_USER = {"id": "1093847562018374650", "username": "player_sandbox", "global_name": "Player", "discriminator": "0",
+             "avatar": None, "email": "player.sandbox@gmail.com", "verified": True, "phone": None, "mfa_enabled": False,
+             "premium_type": 0, "flags": 0, "locale": "de", "bio": ""}
+
+
+def api_response(host: str, path: str) -> tuple[int, str, bytes] | None:
+    """Believable answers for the APIs stealers use to check what they stole (all data is invented)."""
+    p = (path or "").split("?")[0].rstrip("/")
+    if re.search(r"(^|\.)discord(app)?\.com$", host) and "/api/" in p:
+        if p.endswith("/users/@me"):
+            return 200, "application/json", json.dumps(FAKE_USER).encode()
+        if re.search(r"/users/@me/(billing/payment-sources|billing/subscriptions|relationships|guilds|channels|"
+                     r"entitlements/gifts|outbound-promotions/codes|connections)$", p):
+            return 200, "application/json", b"[]"
+        if p.endswith("/users/@me/settings"):
+            return 200, "application/json", b'{"locale":"de","theme":"dark"}'
+        return 200, "application/json", b"{}"
+    if host.endswith("roblox.com"):
+        if "authenticated" in p:
+            return 200, "application/json", b'{"id":4829173650,"name":"PlayerSandbox","displayName":"Player"}'
+        if "currency" in p:
+            return 200, "application/json", b'{"robux":0}'
+        return 200, "application/json", b'{"data":[]}'
+    if host.endswith("steampowered.com") or host.endswith("steamcommunity.com"):
+        return 200, "application/json", b'{"response":{"players":[{"steamid":"76561199000000001","personaname":"Player"}]}}'
+    return None
+
+
 def fake_response(method: str, host: str, path: str, tag: str) -> tuple[int, str, bytes]:
+    api = None if tag == "webhook" else api_response(host, path)
+    if api:
+        return api
     if method == "GET" and JAR_PATH.search(path or ""):
         return 200, "application/java-archive", MARKER_JAR  # harmless marker: shows whether downloaded code runs
     if method == "GET" and DOWNLOAD.search(path or ""):

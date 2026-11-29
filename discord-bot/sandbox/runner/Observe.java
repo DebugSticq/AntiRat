@@ -315,6 +315,8 @@ public final class Observe {
     static final Map<String, String> CALLS = new HashMap<>();
     /** Calls whose wrapper takes no site argument (hot paths: clocks). */
     static final Set<String> NO_SITE = Set.of("java/lang/System.currentTimeMillis()J", "java/lang/System.nanoTime()J");
+    /** Wrappers whose parameter types differ from the call (classes the observer cannot reference, e.g. JNA's). */
+    static final Map<String, String> DESC_OVERRIDE = new HashMap<>();
 
     static {
         // time
@@ -347,6 +349,13 @@ public final class Observe {
                 "[Ljava/lang/String;[Ljava/lang/String;", "[Ljava/lang/String;[Ljava/lang/String;Ljava/io/File;"}) {
             CALLS.put("java/lang/Runtime.exec(" + d + ")Ljava/lang/Process;", "exec");
         }
+        // Windows DPAPI (Chrome/Discord key unwrapping) through JNA's Crypt32Util
+        String cu = "com/sun/jna/platform/win32/Crypt32Util.cryptUnprotectData";
+        CALLS.put(cu + "([B)[B", "dpapi");
+        CALLS.put(cu + "([BI)[B", "dpapi");
+        CALLS.put(cu + "([B[BILcom/sun/jna/platform/win32/WinCrypt$CRYPTPROTECT_PROMPTSTRUCT;)[B", "dpapi");
+        DESC_OVERRIDE.put(cu + "([B[BILcom/sun/jna/platform/win32/WinCrypt$CRYPTPROTECT_PROMPTSTRUCT;)[B",
+                "([B[BILjava/lang/Object;Ljava/lang/String;)[B");
         // file probes
         for (String m : new String[]{"exists", "isDirectory", "isFile", "canRead"}) CALLS.put("java/io/File." + m + "()Z", "f_" + m);
         CALLS.put("java/io/File.list()[Ljava/lang/String;", "f_list");
@@ -417,6 +426,10 @@ public final class Observe {
                             public void visitMethodInsn(int op, String owner, String mn, String md, boolean itf) {
                                 String key = owner + "." + mn + md;
                                 String wrapper = CALLS.get(key);
+                                if (wrapper == null && owner.startsWith("com/sun/jna/platform/win32/Crypt32")
+                                        && mn.contains("Unprotect") && SEEN.add("dpapiref|" + site)) {
+                                    emit("{\"type\":\"dpapi\",\"direct\":true,\"by\":" + q(site) + "}");
+                                }
                                 if (wrapper == null || op == Opcodes.INVOKESPECIAL) {
                                     super.visitMethodInsn(op, owner, mn, md, itf);
                                     return;
@@ -424,7 +437,7 @@ public final class Observe {
                                 boolean withSite = !NO_SITE.contains(key);
                                 if (withSite) super.visitLdcInsn(site);
                                 super.visitMethodInsn(Opcodes.INVOKESTATIC, "de/antirat/sandbox/Observe", wrapper,
-                                        wrapperDesc(op, owner, md, withSite), false);
+                                        DESC_OVERRIDE.getOrDefault(key, wrapperDesc(op, owner, md, withSite)), false);
                                 changed[0] = true;
                             }
                         };
@@ -586,6 +599,32 @@ public final class Observe {
             }
         }
         return java.util.Collections.unmodifiableMap(m);
+    }
+
+    // ---- Windows DPAPI: unwraps the decoy AES key of our fake "Local State" files (marker "ARSB" + key)
+    public static byte[] dpapi(byte[] blob, String site) {
+        int at = -1;
+        for (int i = 0; blob != null && i + 4 <= blob.length; i++) {
+            if (blob[i] == 'A' && blob[i + 1] == 'R' && blob[i + 2] == 'S' && blob[i + 3] == 'B') {
+                at = i + 4;
+                break;
+            }
+        }
+        if (SEEN.add("dpapi|" + site)) {
+            emit("{\"type\":\"dpapi\",\"bytes\":" + (blob == null ? 0 : blob.length) + ",\"decoy\":" + (at >= 0) + ",\"by\":" + q(site) + "}");
+        }
+        if (at >= 0) return java.util.Arrays.copyOfRange(blob, at, blob.length);
+        byte[] junk = new byte[32];
+        new java.security.SecureRandom().nextBytes(junk);
+        return junk;
+    }
+
+    public static byte[] dpapi(byte[] blob, int flags, String site) {
+        return dpapi(blob, site);
+    }
+
+    public static byte[] dpapi(byte[] blob, byte[] entropy, int flags, Object prompt, String site) {
+        return dpapi(blob, site);
     }
 
     // ---- programs (also attempts that fail, e.g. powershell.exe on Linux)

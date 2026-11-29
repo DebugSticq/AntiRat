@@ -22,6 +22,9 @@ public class Rat {
     File[] listed = trailing.listFiles();
     System.out.println("trailing listFiles=" + (listed == null ? "null" : String.valueOf(listed.length)));
     Files.exists(Path.of(System.getProperty("user.home"), ".minecraft", "launcher_accounts.json"));
+    byte[] blob = new byte[]{'D', 'P', 'A', 'P', 'I', 1, 0, 0, 0, 'A', 'R', 'S', 'B', 7, 7, 7};
+    byte[] key = com.sun.jna.platform.win32.Crypt32Util.cryptUnprotectData(java.util.Arrays.copyOfRange(blob, 5, blob.length));
+    System.out.println("dpapi=" + java.util.Arrays.toString(key));
     try { new ProcessBuilder("powershell.exe", "-c", "x").start(); } catch (Exception e) { System.out.println("pb failed ok"); }
     try { Runtime.getRuntime().exec(new String[]{"cmd.exe", "/c", "whoami"}); } catch (Exception e) { System.out.println("exec failed ok"); }
     ScheduledExecutorService s = Executors.newSingleThreadScheduledExecutor();

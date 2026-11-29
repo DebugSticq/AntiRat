@@ -96,7 +96,11 @@ def decoy_values(env: dict[str, str]) -> dict[str, str]:
     return {"cookie": env.get("SB_COOKIE") or secrets.token_hex(24).upper(), "card": env.get("SB_CARD") or "4" + "".join(
         secrets.choice("0123456789") for _ in range(15)), "walletkey": env.get("SB_WALLETKEY") or secrets.token_hex(32),
             "image": env.get("SB_IMAGE") or "sbimg-" + secrets.token_hex(12), "steam": env.get("SB_STEAM") or secrets.token_hex(20),
-            "seed": env.get("SB_SEED", ""), "password": env.get("SB_PASSWORD", "")}
+            "seed": env.get("SB_SEED", ""), "password": env.get("SB_PASSWORD", ""),
+            "aeskey": env.get("SB_AESKEY") or _AES_FALLBACK}
+
+
+_AES_FALLBACK = os.urandom(32).hex()
 
 
 def build_windows_home(env: dict[str, str], sqlite_logins: bytes) -> None:
@@ -105,22 +109,17 @@ def build_windows_home(env: dict[str, str], sqlite_logins: bytes) -> None:
     token, discord, pw = env.get("SB_TOKEN", ""), env.get("SB_DISCORD", ""), env.get("SB_PASSWORD", "")
     refresh, seed, user = env.get("SB_REFRESH", ""), env.get("SB_SEED", ""), env.get("SB_USERNAME", "Player")
     roaming, local = WIN / "AppData" / "Roaming", WIN / "AppData" / "Local"
-    ldb = f'\x00_https://discord.com\x00\x01token\x00"{discord}"\x00'.encode()
+    aes = bytes.fromhex(decoy_values(env)["aeskey"])
+    # the desktop app stores the token encrypted (dQw4w9WgXcQ:...); older/other clients in plain text - both are here
+    ldb = (f'\x00_https://discord.com\x00\x01token\x00"{decoys.discord_encrypted(aes, discord)}"\x00'
+           f'\x00_https://discordapp.com\x00\x01tokens\x00{{"1":"{discord}"}}\x00').encode()
     account = {"accessToken": token, "refreshToken": refresh, "username": user, "uuid": uuid.uuid4().hex,
                "type": "msa", "expiresAt": "2099-01-01T00:00:00Z"}
-    state = json.dumps({"os_crypt": {"encrypted_key": "RFBBUEk" + "A" * 300}})
     files: list[tuple[Path, list[str], str | bytes]] = []
     for app in ("discord", "discordcanary", "discordptb", "Lightcord"):
         files.append((roaming, [app, "Local Storage", "leveldb", "000005.ldb"], ldb))
         files.append((roaming, [app, "Local Storage", "leveldb", "LOG"], "2025/01/01 open\n"))
-    for browser in (["Google", "Chrome"], ["Microsoft", "Edge"], ["BraveSoftware", "Brave-Browser"], ["Vivaldi"],
-                    ["Yandex", "YandexBrowser"]):
-        data = browser + ["User Data"]
-        files.append((local, data + ["Default", "Login Data"], sqlite_logins))
-        files.append((local, data + ["Local State"], state))
-        files.append((local, data + ["Default", "Network", "Cookies"], b"SQLite format 3\x00" + b"\x00" * 1024))
-    files.append((roaming, ["Opera Software", "Opera Stable", "Login Data"], sqlite_logins))
-    files.append((roaming, ["Opera Software", "Opera Stable", "Local State"], state))
+        files.append((roaming, [app, "Local State"], decoys.local_state(aes)))
     files.append((roaming, ["Mozilla", "Firefox", "Profiles", "x7k2p0.default-release", "logins.json"], json.dumps(
         {"logins": [{"hostname": "https://login.live.com", "encryptedPassword": pw, "timesUsed": 4}]})))
     files.append((roaming, ["Mozilla", "Firefox", "profiles.ini"], "[Profile0]\nName=default-release\n"
