@@ -8,7 +8,7 @@
 #   const|<name>|<value>                          internal strings
 #   hash|<sha256>|<comment>                       jar files that are known rats (blocklist)
 # Backslashes are literal (a single \ means one backslash).
-version|5
+version|6
 
 rule|10|EXFIL|discord.com/api/webhooks|Discord webhook URL
 rule|10|EXFIL|discordapp.com/api/webhooks|Discord webhook URL
@@ -221,3 +221,4 @@ hash|e8744f1a3e8aa7449402ec2f4cbc3cc176d07424cb3535c1542dbeac6a65ee42|SilentNET:
 hash|f72cecb79c59fc50cde41400d9ca422d303cd444769e7ec9423889136a7a93aa|SilentNET: Minecraft mod with EtherHiding dead-drop (reporter GhostTypes) [MalwareBazaar (abuse.ch) sample page]
 hash|cffee7c324a82364ee061e2d6db57c99c980be87232ea8a10a47d3956672fa1b|agent77: Fabric/Forge/NeoForge RAT dropper (reporter 0xvuln0) [MalwareBazaar (abuse.ch) sample page]
 hash|fa9c0c3c5e3ceff3c5faa0db72a405d76cafa872417e4338d7d5873745614442|SilentNET: Krypton client RAT, qProtect (reporter 0xvuln0) [MalwareBazaar (abuse.ch) sample page]
+hash|26457a6550512af3c281166fc24fe964d4ec0311a2daecf8f5eace1105be18a0|confirmed in issue #5
