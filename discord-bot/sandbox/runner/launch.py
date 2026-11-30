@@ -524,6 +524,7 @@ def pump(proc: subprocess.Popen, t0: float) -> None:
 
 SERVER_DIR = MC / "server"
 SERVER_JOIN = re.compile(r"(\w{3,16}) joined the game")
+SERVER_KICK = re.compile(r"(?:lost connection|Disconnecting .*?):\s*(.+)$")
 
 
 def start_server(env: dict[str, str], world: bool) -> subprocess.Popen | None:
@@ -543,8 +544,12 @@ def start_server(env: dict[str, str], world: bool) -> subprocess.Popen | None:
         except (OSError, shutil.Error):
             shutil.rmtree(work / "world", ignore_errors=True)
     (work / "eula.txt").write_text("eula=true\n")
+    # newer server versions switch the allowlist on by default - the fake server must let the player in
+    (work / "whitelist.json").write_text("[]\n")
+    (work / "ops.json").write_text("[]\n")
     (work / "server.properties").write_text("\n".join([
-        "online-mode=false", "enforce-secure-profile=false", "server-ip=127.0.0.1", "server-port=25565",
+        "online-mode=false", "enforce-secure-profile=false", "white-list=false", "enforce-whitelist=false",
+        "allow-list=false", "enforce-allow-list=false", "server-ip=127.0.0.1", "server-port=25565",
         "level-name=world", "level-type=minecraft\\:flat", "gamemode=survival", "difficulty=peaceful",
         "view-distance=3", "simulation-distance=3", "spawn-protection=0", "max-players=200", "spawn-monsters=false",
         "generate-structures=false", "max-tick-time=-1", "sync-chunk-writes=false", "enable-status=true",
@@ -565,6 +570,10 @@ def start_server(env: dict[str, str], world: bool) -> subprocess.Popen | None:
                 line = raw.decode("utf-8", "replace")
                 if "Done (" in line:
                     ready.set()
+                kick = SERVER_KICK.search(line)
+                if kick and not status["worldJoined"]:
+                    status["multiplayerError"] = ("the local server refused the game: " + kick.group(1).strip())[:200]
+                    save_status()
                 if status.get("startedAt") and not status["worldJoined"] and SERVER_JOIN.search(line):
                     status["worldJoined"] = True
                     status["worldAt"] = round(time.time() - status["startedAt"], 1)
