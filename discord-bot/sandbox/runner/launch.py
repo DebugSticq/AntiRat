@@ -26,6 +26,7 @@ import decoys  # next to this file (/opt/sb)
 
 OUT = Path("/sb/out")
 GAME = Path("/sb/game")
+WORLD_NAME = "Neue Welt"  # what a German player's first world is called (a world named "sandbox" would give it away)
 HOME = Path(os.environ.get("HOME", "/home/player"))
 MC = Path("/opt/mc")
 MAX_LOG = 5 * 1024 * 1024
@@ -63,14 +64,14 @@ def write(path: Path, data: str | bytes) -> None:
     os.utime(path, (old, old))  # looks used for a while
 
 
-def chrome_profile(base: Path, password: str) -> bytes:
+def chrome_profile(base: Path, password: str, email: str = "player@gmail.com") -> bytes:
     db = base / "Default" / "Login Data"
     db.parent.mkdir(parents=True, exist_ok=True)
     con = sqlite3.connect(db)
     con.execute("CREATE TABLE logins (origin_url TEXT, action_url TEXT, username_value TEXT, password_value BLOB, "
                 "date_created INTEGER, times_used INTEGER)")
     for site in ("https://accounts.google.com/", "https://login.live.com/", "https://discord.com/login"):
-        con.execute("INSERT INTO logins VALUES (?,?,?,?,?,?)", (site, site, "player.sandbox@gmail.com",
+        con.execute("INSERT INTO logins VALUES (?,?,?,?,?,?)", (site, site, email,
                                                                 password.encode(), 13300000000000000, 12))
     con.commit()
     con.close()
@@ -110,9 +111,21 @@ def decoy_values(env: dict[str, str]) -> dict[str, str]:
     import secrets
     return {"cookie": env.get("SB_COOKIE") or secrets.token_hex(24).upper(), "card": env.get("SB_CARD") or "4" + "".join(
         secrets.choice("0123456789") for _ in range(15)), "walletkey": env.get("SB_WALLETKEY") or secrets.token_hex(32),
-            "image": env.get("SB_IMAGE") or "sbimg-" + secrets.token_hex(12), "steam": env.get("SB_STEAM") or secrets.token_hex(20),
+            "image": env.get("SB_IMAGE") or "xmp.did:" + str(uuid.uuid4()).upper(), "steam": env.get("SB_STEAM") or secrets.token_hex(20),
             "seed": env.get("SB_SEED", ""), "password": env.get("SB_PASSWORD", ""),
-            "aeskey": env.get("SB_AESKEY") or _AES_FALLBACK}
+            "aeskey": env.get("SB_AESKEY") or _AES_FALLBACK, "user": env.get("SB_USERNAME", "Player"),
+            "email": fake_email(env)}
+
+
+LAST_NAMES = ["mueller", "schmidt", "schneider", "fischer", "weber", "meyer", "wagner", "becker", "hoffmann", "koch",
+              "richter", "klein", "wolf", "neumann", "schwarz", "braun", "zimmermann", "krueger", "hartmann", "lange"]
+
+
+def fake_email(env: dict[str, str]) -> str:
+    """firstname.lastname2009@gmail.com - stable for one run (seeded by the fake Windows user + canary)."""
+    import random as _r
+    r = _r.Random(win_user(env) + env.get("SB_PASSWORD", ""))
+    return f"{win_user(env).lower()}.{r.choice(LAST_NAMES)}{r.randint(2004, 2012)}@{r.choice(['gmail.com', 'gmail.com', 'web.de', 'gmx.de'])}"
 
 
 _AES_FALLBACK = os.urandom(32).hex()
@@ -168,7 +181,12 @@ def build_windows_home(env: dict[str, str], sqlite_logins: bytes) -> None:
     def put(root: str, parts: list[str], data: str | bytes) -> None:
         for target in win_targets(roots[root] + parts):
             write(target, data)
-    decoys.build(put, decoy_values(env), windows=True)
+    needles: list[str] = []
+    decoys.build(put, decoy_values(env), windows=True, needles=needles)
+    try:
+        (OUT / "decoy-images.json").write_text(json.dumps(needles))
+    except OSError:
+        pass
 
 
 def build_home(env: dict[str, str]) -> None:
@@ -180,7 +198,7 @@ def build_home(env: dict[str, str]) -> None:
         write(HOME / ".config" / app / "Local Storage" / "leveldb" / "LOG", "2025/01/01 open\n")
     logins = b""
     for browser in ("google-chrome", "chromium", "BraveSoftware/Brave-Browser", "microsoft-edge", "opera"):
-        logins = chrome_profile(HOME / ".config" / browser, pw)
+        logins = chrome_profile(HOME / ".config" / browser, pw, fake_email(env))
     write(HOME / ".mozilla" / "firefox" / "x7k2p0.default-release" / "logins.json", json.dumps({"logins": [
         {"hostname": "https://login.live.com", "encryptedUsername": "MEIEEPgAAAAAAAAAAAAAAAAAAAEwFAYIKoZIhvcNAwcECA",
          "encryptedPassword": pw, "timesUsed": 4}]}))
@@ -626,11 +644,11 @@ def main() -> int:
     world = (MC / "world-template").is_dir() and env.get("SB_WORLD", "1") == "1"
     if world:
         try:
-            shutil.copytree(MC / "world-template", GAME / "saves" / "sandbox", dirs_exist_ok=True)
+            shutil.copytree(MC / "world-template", GAME / "saves" / WORLD_NAME, dirs_exist_ok=True)
         except (OSError, shutil.Error) as ex:  # without the world the mod is still watched on the title screen
             world = False
             status["worldError"] = str(ex)[:300]
-            shutil.rmtree(GAME / "saves" / "sandbox", ignore_errors=True)
+            shutil.rmtree(GAME / "saves" / WORLD_NAME, ignore_errors=True)
     status["world"] = world
     mods_dir = GAME / "mods"
     for extra in (MC / "extra-mods").glob("*.jar"):
@@ -727,7 +745,7 @@ def main() -> int:
         status["multiplayer"] = host
         cmd += ["--quickPlayMultiplayer", host]  # some rats only act on a server join, or on specific servers
     elif world:
-        cmd += ["--quickPlaySingleplayer", "sandbox"]  # rats often wait for a world/server join
+        cmd += ["--quickPlaySingleplayer", WORLD_NAME]  # rats often wait for a world/server join
     t0 = time.time()
     proc = subprocess.Popen(cmd, cwd=GAME, env=game_env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     status["started"] = True

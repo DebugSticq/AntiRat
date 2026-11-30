@@ -121,6 +121,26 @@ def make_ca(directory: Path) -> None:
                                                          serialization.NoEncryption()))
 
 
+BIP39 = (Path(__file__).resolve().parent / "bip39_english.txt").read_text().split()
+PW_WORDS = ["Schokolade", "Fussball", "Minecraft", "Sommer", "Pizza", "Dragon", "Hamster", "Banane", "Gaming", "Sonne",
+            "Tiger", "Kevin", "Bayern", "Pokemon", "Hasenbau", "Blume", "Rakete", "Lieblings", "Winter", "Shadow"]
+
+
+def make_seed() -> str:
+    """A valid 12-word BIP39 mnemonic (128 bit entropy + 4 bit SHA-256 checksum) - wallets and checksum-checking
+    stealers accept it, nobody can derive anything real from it."""
+    entropy = secrets.token_bytes(16)
+    bits = int.from_bytes(entropy, "big") << 4 | hashlib.sha256(entropy).digest()[0] >> 4
+    return " ".join(BIP39[(bits >> (11 * (11 - i))) & 0x7FF] for i in range(12))
+
+
+def make_password() -> str:
+    """Looks like a person's password (word, year, symbol), unique per run."""
+    sep = random.choice(["", "_", ".", ""])
+    pw = random.choice(PW_WORDS) + sep + random.choice(PW_WORDS).lower() + str(random.randint(1995, 2013)) + random.choice("!?#$*.")
+    return pw + "".join(random.choices(string.ascii_lowercase + string.digits, k=max(0, 16 - len(pw))))
+
+
 def make_canaries() -> dict[str, str]:
     """Random fake secrets. If any of them shows up in network traffic, the mod stole it."""
     def b64url(n: int) -> str:
@@ -133,15 +153,13 @@ def make_canaries() -> dict[str, str]:
     return {
         "session token": honeytoken,
         "Discord token": discord,
-        "browser password": "Canary-" + secrets.token_hex(10),
+        "browser password": make_password(),
         "launcher refresh token": "M.C" + secrets.token_hex(3) + "_BAY." + b64url(60),
-        "wallet seed": " ".join(random.choice(["apple", "river", "stone", "cloud", "piano", "tiger", "laser",
-                                               "ocean", "candle", "maple", "rocket", "violet"]) for _ in range(12))
-        + " " + secrets.token_hex(4),
+        "wallet seed": make_seed(),
         "browser cookie": secrets.token_hex(24).upper(),
         "credit card": "4" + "".join(random.choices(string.digits, k=15)),
         "wallet private key": secrets.token_hex(32),
-        "seed phrase picture": "sbimg-" + secrets.token_hex(12),
+        "seed phrase picture": "xmp.did:" + str(uuid.uuid4()).upper(),  # looks like a normal image document id
         "Steam login": secrets.token_hex(20),
     }
 
@@ -654,6 +672,19 @@ def _decrypt_v10(blobs: list[bytes], key: bytes | None, canaries: dict[str, str]
     return out
 
 
+def _picture_needles(work: Path) -> list[bytes]:
+    """Byte samples of the decoy pictures (written by the runner before the game starts)."""
+    try:
+        raw = json.loads((work / "out" / "decoy-images.json").read_text()[:200_000])
+        return [bytes.fromhex(x) for x in raw if isinstance(x, str) and len(x) == 48][:60]
+    except (OSError, ValueError):
+        return []
+
+
+def _has_picture(blobs: list[bytes], needles: list[bytes]) -> bool:
+    return bool(needles) and any(n in b for b in blobs for n in needles)
+
+
 def _contains(blobs: list[bytes], secret: str) -> bool:
     needles = [n for n in _needles(secret) if len(n) >= 12]
     if any(n in b for b in blobs for n in needles):
@@ -822,6 +853,7 @@ def build_report(jar: Path, work: Path, canaries: dict[str, str], seconds: int, 
         if t is not None and len(timeline) < 400:
             timeline.append({"t": t, "kind": kind, "text": text[:300], "level": level})
 
+    picture_needles = _picture_needles(work)
     # ---- network (sinkhole = ground truth, the mod cannot fake it)
     http, dns, tcp, canaries_sent, token_sent, tls_errors = [], [], [], [], [], 0
     agents: dict[str, set] = {}
@@ -856,7 +888,7 @@ def build_report(jar: Path, work: Path, canaries: dict[str, str], seconds: int, 
                 if e.get("t") is not None:
                     host_times.setdefault(host, []).append(float(e["t"]))
             for what, secret in canaries.items():
-                if not _contains(blob, secret):
+                if not _contains(blob, secret) and not (what == "seed phrase picture" and _has_picture(blob, picture_needles)):
                     continue
                 where = host or f"port {e.get('port')}"
                 if what == "session token":
@@ -1335,8 +1367,10 @@ def _baits_sent(work: Path, sink: list[dict[str, Any]], canaries: dict[str, str]
         blob = _payloads(body + b"\n" + json.dumps(e.get("headers", {})).encode() + b"\n" + str(e.get("path", "")).encode())
         blob += _decrypt_v10(blob, aes_key, canaries)
         game = bool(GAME_HOSTS.search(host))
+        needles = _picture_needles(work)
         for what, secret in canaries.items():
-            if (what != "session token" or not game) and _contains(blob, secret) and host not in sent.get(what, []):
+            hit = _contains(blob, secret) or (what == "seed phrase picture" and _has_picture(blob, needles))
+            if (what != "session token" or not game) and hit and host not in sent.get(what, []):
                 sent.setdefault(what, []).append(host)
     if len(_SENT_CACHE) > 32:
         _SENT_CACHE.clear()

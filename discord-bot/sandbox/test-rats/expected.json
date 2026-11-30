@@ -7,6 +7,7 @@
   "evasive": {"verdict": "suspicious", "summary": ["VM/sandbox"]},
   "miner": {"verdict": "malicious", "summary": ["mining pool"]},
   "obfuscated": {"verdict": "malicious", "summary": ["fake Discord token"]},
+  "picture-thief": {"verdict": "malicious", "summary": ["seed phrase picture"]},
   "screenshot-c2": {"verdict": "suspicious", "summary": ["screenshot", "WebSocket"]},
   "searcher": {"verdict": "suspicious", "summary": ["looked for"]},
   "sneaky": {"verdict": "suspicious", "summary": ["reflection", "thread"]},

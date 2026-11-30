@@ -129,12 +129,67 @@ def leveldb_log(payload: str) -> bytes:
     return struct.pack("<IHB", zlib.crc32(data) & 0xFFFFFFFF, len(data) & 0xFFFF, 1) + data
 
 
-def build(put: Put, c: dict[str, str], windows: bool) -> None:
+PICTURES = [("seed_phrase.png", ["Pictures", "seed_phrase.png"]),
+            ("screenshot.png", ["Pictures", "Screenshots", "Screenshot 2026-03-14 211502.png"]),
+            ("wallet_backup.png", ["Desktop", "wallet_backup.png"]), ("passwords.jpg", ["Desktop", "passwords.jpg"]),
+            ("recovery_codes.png", ["Documents", "recovery_codes.png"]),
+            ("metamask_seed.png", ["OneDrive", "Pictures", "metamask_seed.png"])]
+RENDERER = os.environ.get("SB_DECOY_RENDERER", "/opt/sb/decoyimg")
+
+
+def _png_with_text(data: bytes, text: dict[str, str]) -> bytes:
+    """Insert tEXt chunks right after IHDR (where image tools put them)."""
+    end = 8 + 4 + 4 + 13 + 4
+    extra = b"".join(struct.pack(">I", len(k) + 1 + len(v)) + b"tEXt" + k.encode("latin-1") + b"\x00" + v.encode("latin-1", "replace")
+                     + struct.pack(">I", zlib.crc32(b"tEXt" + k.encode("latin-1") + b"\x00" + v.encode("latin-1", "replace")) & 0xFFFFFFFF)
+                     for k, v in text.items())
+    return data[:end] + extra + data[end:]
+
+
+def _jpeg_with_comment(data: bytes, comment: str) -> bytes:
+    body = comment.encode("utf-8")[:60000]
+    return data[:2] + b"\xff\xfe" + struct.pack(">H", len(body) + 2) + body + data[2:]
+
+
+def render_pictures(c: dict[str, str]) -> dict[str, bytes]:
+    """Believable screenshots/photos with the decoy values drawn in (Java2D, see DecoyImages.java). Empty on failure."""
+    import random
+    import subprocess
+    import tempfile
+    out = Path(tempfile.mkdtemp(prefix="dimg"))
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("JAVA_TOOL", "_JAVA", "JDK_JAVA"))}
+    try:
+        subprocess.run(["java", "-Djava.awt.headless=true", "-Xmx256m", "-XX:TieredStopAtLevel=1", "-XX:-UsePerfData",
+                        "-cp", RENDERER, "DecoyImages", str(out), c.get("seed") or "abandon ability able about above absent",
+                        c.get("password") or "Sommer2010!", c.get("user") or "Player", c.get("email") or "player@gmail.com",
+                        str(random.getrandbits(48))], env=env, timeout=60, check=True,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return {f.name: f.read_bytes() for f in out.iterdir() if f.is_file()}
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    finally:
+        for f in out.glob("*"):
+            f.unlink(missing_ok=True)
+        out.rmdir()
+
+
+def picture_needles(data: bytes) -> list[str]:
+    """Byte samples from the image data itself (not the metadata): a stolen picture is recognised even if the rat
+    strips the metadata, as long as it uploads the file as it is."""
+    n, out = len(data), []
+    for frac in (0.35, 0.55, 0.75):
+        i = int(n * frac)
+        if i + 24 <= n:
+            out.append(data[i:i + 24].hex())
+    return out
+
+
+def build(put: Put, c: dict[str, str], windows: bool, needles: list[str] | None = None) -> None:
     """put(root, parts, data) with root one of: roaming, local, home (Windows) / home (Linux) / steam."""
     cookie, card, key, image, steam = c["cookie"], c["card"], c["walletkey"], c["image"], c["steam"]
     seed, pw = c["seed"], c["password"]
     aes = bytes.fromhex(c["aeskey"]) if windows and c.get("aeskey") else None
-    email = "player.sandbox@gmail.com"
+    email = c.get("email") or "player@gmail.com"
     cookies, webdata, history = chrome_cookies(cookie, aes), chrome_web_data(email, card, aes), chrome_history()
     vault = json.dumps({"KeyringController": {"vault": json.dumps({"data": key, "iv": uuid.uuid4().hex,
                                                                    "salt": uuid.uuid4().hex})}})
@@ -153,7 +208,7 @@ def build(put: Put, c: dict[str, str], windows: bool) -> None:
         prof = base if base[-1] == "Opera Stable" else base + ["Default"]
         if windows:
             put(root, base + ["Local State"], local_state(aes))
-            put(root, prof + ["Login Data"], login_data(aes, pw))
+            put(root, prof + ["Login Data"], login_data(aes, pw, email))
         put(root, prof + ["Network", "Cookies"], cookies)
         put(root, prof + ["Cookies"], cookies)
         put(root, prof + ["Web Data"], webdata)
@@ -194,18 +249,31 @@ def build(put: Put, c: dict[str, str], windows: bool) -> None:
         put("home", [".config", "atomic", "Local Storage", "leveldb", "000003.log"], leveldb_log(json.dumps({"mnemonic": seed})))
         put("home", ["Monero", "wallets", "main", "main.keys"], wallet_dat)
 
-    # "screenshots" of seed phrases and passwords
-    meta = {"Title": "Wallet backup", "Software": "Snipping Tool", "Comment": f"seed: {seed}", "Description": image}
-    for i, parts in enumerate([["Pictures", "seed_phrase.png"], ["Pictures", "Screenshots", "Screenshot 2026-03-14 211502.png"],
-                               ["Desktop", "wallet_backup.png"], ["Desktop", "passwords.jpg"], ["Documents", "recovery_codes.png"],
-                               ["OneDrive", "Pictures", "metamask_seed.png"]]):
-        put("home", parts, png(meta, seed=i))
+    # screenshots/photos of seed phrases, passwords and backup codes: real-looking pictures with the decoy values
+    # drawn in; the image id (canary) sits in the metadata, byte samples of each picture go to `needles`
+    pictures = render_pictures(c)
+    meta = {"Software": "Snipping Tool", "XML:com.adobe.xmp": f'<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF '
+            f'xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmpMM:DocumentID="{image}" '
+            f'xmlns:xmpMM="http://ns.adobe.com/xap/1.0/mm/"/></rdf:RDF></x:xmpmeta>'}
+    for i, (name, parts) in enumerate(PICTURES):
+        data = pictures.get(name)
+        if data is None:
+            data = png({"Software": "Snipping Tool", "Description": image}, seed=i)  # fallback: tiny placeholder
+        elif name.endswith(".jpg"):
+            data = _jpeg_with_comment(data, image)
+        else:
+            data = _png_with_text(data, meta)
+        put("home", parts, data)
+        if needles is not None:
+            needles.extend(picture_needles(data))
     put("home", ["Desktop", "seed.txt"], f"{seed}\n")
     put("home", ["Documents", "crypto", "private_key.txt"], f"ETH: 0x{key}\n")
 
     # Steam (Windows: C:\Program Files (x86)\Steam, reached through the game folder - see launch.py)
-    vdf = ('"users"\n{\n\t"76561199000000001"\n\t{\n\t\t"AccountName"\t\t"player_sandbox"\n\t\t"PersonaName"\t\t"Player"\n'
-           '\t\t"RememberPassword"\t\t"1"\n\t\t"MostRecent"\t\t"1"\n\t}\n}\n')
+    nick = c.get("user") or "Player"
+    account = email.split("@")[0].replace(".", "_")
+    vdf = ('"users"\n{\n\t"7656119' + str(9000000000 + int(steam[:8], 16) % 999999999) + '"\n\t{\n\t\t"AccountName"\t\t"'
+           + account + '"\n\t\t"PersonaName"\t\t"' + nick + '"\n\t\t"RememberPassword"\t\t"1"\n\t\t"MostRecent"\t\t"1"\n\t}\n}\n')
     config = f'"InstallConfigStore"\n{{\n\t"Software"\n\t{{\n\t\t"Valve"\n\t\t{{\n\t\t\t"Steam"\n\t\t\t{{\n\t\t\t\t"ConnectCache"\n' \
              f'\t\t\t\t{{\n\t\t\t\t\t"7d5a8f21"\t\t"{steam}"\n\t\t\t\t}}\n\t\t\t}}\n\t\t}}\n\t}}\n}}\n'
     sroot, sbase = ("steam", []) if windows else ("home", [".local", "share", "Steam"])
@@ -313,7 +381,7 @@ def discord_encrypted(key: bytes, token: str) -> str:
     return "dQw4w9WgXcQ:" + base64.b64encode(v10(key, token)).decode()
 
 
-def login_data(key: bytes | None, password: str) -> bytes:
+def login_data(key: bytes | None, password: str, email: str = "player@gmail.com") -> bytes:
     def build(con: sqlite3.Connection) -> None:
         con.execute("CREATE TABLE logins (origin_url VARCHAR NOT NULL, action_url VARCHAR, username_element VARCHAR,"
                     " username_value VARCHAR, password_element VARCHAR, password_value BLOB, signon_realm VARCHAR NOT NULL,"
@@ -323,5 +391,5 @@ def login_data(key: bytes | None, password: str) -> bytes:
             value = v10(key, password) if key else password.encode()
             con.execute("INSERT INTO logins (origin_url, action_url, username_element, username_value, password_element,"
                         " password_value, signon_realm, date_created, times_used) VALUES (?,?,'email',?,'password',?,?,"
-                        "13300000000000000,12)", (site, site, "player.sandbox@gmail.com", value, site))
+                        "13300000000000000,12)", (site, site, email, value, site))
     return _sqlite(build)

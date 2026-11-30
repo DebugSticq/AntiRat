@@ -156,8 +156,11 @@ Rats try not to be seen. The sandbox counters the usual tricks:
   (cookies incl. a Roblox/Google/Twitch session, autofill with a credit card, history) for Chrome, Edge, Brave,
   Vivaldi, Yandex, Opera and Firefox, wallet extensions (MetaMask, Phantom, Coinbase, TronLink, Binance, Ronin),
   desktop wallets (Bitcoin Core, Litecoin, Zcash, Ethereum keystore, Exodus, Electrum, Atomic, Guarda, Jaxx,
-  Armory, Wasabi, Coinomi, Monero, Binance), "screenshots" of seed phrases on Desktop/Pictures/OneDrive and Steam
-  logins (`loginusers.vdf`, `config.vdf`, `ssfn`). Every decoy contains a canary of its own, so the report says
+  Armory, Wasabi, Coinomi, Monero, Binance), screenshots and photos of seed phrases, passwords and
+  backup codes (real-looking 1366x768 to 1920x1080 PNGs and a JPEG, drawn per run with that run's values; a stolen
+  picture is recognised by its metadata and by its own bytes, so stripping the metadata does not help) and Steam
+  logins (`loginusers.vdf`, `config.vdf`, `ssfn`). Seeds are valid BIP39 phrases (checksum included), passwords and
+  emails look like a real person's. Every decoy contains a canary of its own, so the report says
   exactly what left the machine - even inside a zip or a picture.
 * **Real Windows encryption.** Like on a real PC, Chrome/Edge/Brave/Opera and the Discord app keep the decoys
   AES-GCM encrypted (`v10…`, `dQw4w9WgXcQ:…`) with the key in `Local State`, wrapped by Windows DPAPI. The observer
@@ -190,9 +193,9 @@ Rats try not to be seen. The sandbox counters the usual tricks:
 
 ### Testing the sandbox with harmless test rats
 
-`sandbox/test-rats` holds sixteen small Fabric mods that behave like typical rats - a webhook stealer, a searcher, a
+`sandbox/test-rats` holds seventeen small Fabric mods that behave like typical rats - a webhook stealer, a searcher, a
 time bomb, a DPAPI decryptor, a clipper, a stage-2 loader, an obfuscated stealer, a VM-aware stealer, a
-screenshot/WebSocket "RAT", a miner, a spreader, an evasive mod, a sneaky reflection mod and a camouflaged one -
+screenshot/WebSocket "RAT", a miner, a spreader, an evasive mod, a sneaky reflection mod, a camouflaged one and a picture thief -
 plus two clean mods that must stay *nothing*. They are harmless by construction: they do
 nothing unless `/sb/game` exists (only inside the sandbox), and they only talk to `*.antirat-test.invalid`, a name
 that cannot exist on the internet. What they "steal" are the sandbox's own decoys.

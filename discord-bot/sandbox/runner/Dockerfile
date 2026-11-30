@@ -12,7 +12,7 @@ RUN python3 /build/prepare.py --mc "$MC_VERSION" --out /opt/mc $( [ "$NO_ASSETS"
 # Dedicated server for the optional fake multiplayer join (own layer: does not invalidate the one above)
 COPY prepare_server.py /build/
 RUN python3 /build/prepare_server.py --mc "$MC_VERSION" --out /opt/mc
-COPY Observe.java /build/
+COPY Observe.java DecoyImages.java /build/
 COPY selftest /build/selftest
 # Compile the observer against the game's own ASM and run its self-test (the build fails if a hook is broken).
 RUN ASM=$(find /opt/mc/libraries/org/ow2/asm/asm -name 'asm-*.jar' | sort | tail -n1) \
@@ -21,6 +21,7 @@ RUN ASM=$(find /opt/mc/libraries/org/ow2/asm/asm -name 'asm-*.jar' | sort | tail
  && printf 'Premain-Class: de.antirat.sandbox.Observe\n' > /build/manifest.txt \
  && jar cfm /opt/sb/observe.jar /build/manifest.txt -C /build/cls . \
  && python3 /build/selftest/run.py "$ASM" /opt/sb/observe.jar \
+ && mkdir -p /opt/sb/decoyimg && javac --release 21 -nowarn -d /opt/sb/decoyimg /build/DecoyImages.java \
  && (chmod -R a+rX /opt/mc/world-template 2>/dev/null || true)
 
 FROM ${JDK_IMAGE}
@@ -32,6 +33,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
  && mkdir -p /sb/game /sb/out /sb/mods /sb/ca /sb/key /home/player && chown -R 10001:10001 /sb /home/player
 COPY --from=build /opt/mc /opt/mc
 COPY --from=build /opt/sb/observe.jar /opt/sb/observe.jar
+COPY --from=build /opt/sb/decoyimg /opt/sb/decoyimg
+# the decoy pictures must render in this image (fonts, AWT) - fail the build rather than ship placeholders
+RUN java -Djava.awt.headless=true -cp /opt/sb/decoyimg DecoyImages /tmp/dimg-test \
+      "abandon ability able about above absent absorb abstract absurd abuse access accident" Sommer2010! Player player@gmail.com 1 \
+ && test -s /tmp/dimg-test/passwords.jpg && test -s /tmp/dimg-test/screenshot.png && rm -rf /tmp/dimg-test
 COPY launch.py decoys.py /opt/sb/
 USER 10001:10001
 WORKDIR /sb/game
