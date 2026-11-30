@@ -731,6 +731,13 @@ public final class Observe {
         return out.toString();
     }
 
+    /** A JVM argument as on Windows: only paths change ("-XX:+UseG1GC" keeps its colon, "-Dx=/a:/b" becomes "-Dx=C:\\a;C:\\b"). */
+    static String winArg(String a) {
+        if (a == null || !WINDOWS || a.indexOf('/') < 0) return a;
+        int eq = a.indexOf('=');
+        return a.startsWith("-") && eq > 0 ? a.substring(0, eq + 1) + winPaths(a.substring(eq + 1)) : winPaths(a);
+    }
+
     static String winPath(String p) {
         String r = p.replace(GAME, WIN_MC).replace("/opt/mc/libraries", WIN_MC + "/libraries")
                 .replace("/opt/mc/assets", WIN_MC + "/assets").replace("/opt/mc/extra-mods", WIN_MC + "/mods")
@@ -741,13 +748,14 @@ public final class Observe {
 
     static boolean ourArg(String a) {
         return a.startsWith("-javaagent:") || a.startsWith("-Dantirat.") || a.startsWith("-Dfabric.debug.")
-                || a.startsWith("-Djava.security.properties") || a.contains("/sb/") || a.contains("observe.jar");
+                || a.startsWith("-Djava.security.properties") || a.contains("/sb/") || a.contains("observe.jar")
+                || a.startsWith("-XX:TieredStopAtLevel") || a.equals("-XX:-UsePerfData");
     }
 
     public static List<String> inputArgs(java.lang.management.RuntimeMXBean b, String site) {
         if (SEEN.add("jvmargs|" + site)) emit("{\"type\":\"env\",\"what\":\"JVM arguments\",\"by\":" + q(site) + "}");
         List<String> out = new java.util.ArrayList<>();
-        for (String a : b.getInputArguments()) if (!ourArg(a)) out.add(winPaths(a));
+        for (String a : b.getInputArguments()) if (!ourArg(a)) out.add(winArg(a));
         return java.util.Collections.unmodifiableList(out);
     }
 
@@ -788,7 +796,7 @@ public final class Observe {
             for (String a : c.split(" ")) {
                 if (ourArg(a)) continue;
                 if (b.length() > 0) b.append(' ');
-                b.append(a.endsWith("/java") ? "C:\\Program Files\\Java\\jdk-21\\bin\\javaw.exe" : winPaths(a));
+                b.append(a.endsWith("/java") ? "C:\\Program Files\\Java\\jdk-21\\bin\\javaw.exe" : winArg(a));
             }
             return b.toString();
         });

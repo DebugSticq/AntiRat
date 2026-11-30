@@ -205,6 +205,28 @@ def build_home(env: dict[str, str]) -> None:
         build_windows_home(env, logins)
 
 
+# Cheapest settings for software rendering (llvmpipe): every frame costs CPU the mod should get, and the boot spends
+# less time drawing menus. Merged over the template's options.txt; keys an older version does not know are ignored.
+LIGHT_OPTIONS = {
+    "renderDistance": "2", "simulationDistance": "5", "maxFps": "30", "enableVsync": "false", "graphicsMode": "0",
+    "renderClouds": '"false"', "particles": "2", "mipmapLevels": "0", "ao": "false", "entityShadows": "false",
+    "biomeBlendRadius": "0", "entityDistanceScaling": "0.5", "menuBackgroundBlurriness": "0", "screenEffectScale": "0.0",
+    "fovEffectScale": "0.0", "glintStrength": "0.0", "showAutosaveIndicator": "false", "lang": "de_de",
+}
+
+
+def tune_options() -> None:
+    path = GAME / "options.txt"
+    opts: dict[str, str] = {}
+    if path.is_file():
+        for line in path.read_text(errors="replace").splitlines():
+            k, sep, v = line.partition(":")
+            if sep:
+                opts[k] = v
+    opts.update(LIGHT_OPTIONS)
+    path.write_text("".join(f"{k}:{v}\n" for k, v in opts.items()))
+
+
 def mirror_game_dir(env: dict[str, str]) -> int:
     """Mods are told that the game runs in %APPDATA%\\.minecraft (like on a normal Windows install). Link the real game
     folder's contents there (options.txt, config, mods, saves, logs, ...) so a rat checking or reading them finds them.
@@ -469,6 +491,7 @@ def main() -> int:
     for jar in uploaded:
         shutil.copy(jar, mods_dir / jar.name)
     status["modName"] = mod_name(uploaded[0]) if uploaded else ""
+    tune_options()
     status["mirrored"] = mirror_game_dir(env)
     save_status()
 
@@ -517,7 +540,13 @@ def main() -> int:
             status["gl"] = f"glxinfo failed: {ex}"[:200]
     status["glOk"] = gl_ok
     save_status()
-    cmd = ["java", "-Xms512m", "-Xmx2g", "-XX:+UseG1GC",
+    cmd = ["java", "-Xms512m", "-Xmx2g",
+           # the official launcher's G1 flags (what a mod sees) ...
+           "-XX:+UnlockExperimentalVMOptions", "-XX:+UseG1GC", "-XX:G1NewSizePercent=20", "-XX:G1ReservePercent=20",
+           "-XX:MaxGCPauseMillis=50", "-XX:G1HeapRegionSize=32M",
+           # ... plus startup speed (hidden from mods): only the quick C1 compiler - C2 would take CPU from a boot that
+           # lasts minutes, not hours - and no hsperfdata files (also a classic "who else runs here" trace)
+           "-XX:TieredStopAtLevel=1", "-XX:-UsePerfData",
            "-javaagent:/opt/sb/observe.jar", "-Dantirat.sb.events=/sb/out/events.jsonl", f"-Dantirat.sb.game={GAME}",
            "-Dfabric.debug.disableClassPathIsolation=true",
            f"-Djavax.net.ssl.trustStore={store}", "-Djavax.net.ssl.trustStorePassword=changeit",
