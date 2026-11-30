@@ -139,6 +139,23 @@ class AnalysisTest(unittest.TestCase):
         self.assertIn("spreads", r["summary"])
         self.assertTrue(r["spread"]["infected"][0].startswith("C:\\Users\\Lea"))
 
+    def test_live_viz(self):
+        sink = [{"type": "http", "method": "POST", "host": "discord.com", "path": "/api/webhooks/1/x", "bodyLen": 900,
+                 "tag": "webhook", "t": START + 12}, {"type": "http", "method": "GET", "host": "sessionserver.mojang.com",
+                 "path": "/", "bodyLen": 0, "tag": "", "t": START + 3}, {"type": "tcp", "port": 3333, "bodyLen": 50, "t": START + 14}]
+        self.report([{"type": "check", "what": "MAC address", "by": "a.B.c", "t": 9000},
+                     {"type": "cpu", "thread": "w", "seconds": 30, "load": 99, "by": "a.B.c", "t": 20000}], sink)
+        v = orchestrator.live_view(self.last_work)["viz"]
+        self.assertEqual(v["stats"]["requests"], 3)
+        self.assertEqual(v["stats"]["flagged"], 2)
+        self.assertEqual(v["stats"]["bytesOut"], 950)
+        self.assertEqual({b["t"]: (b["game"], b["flagged"]) for b in v["traffic"]}, {0: (1, 0), 10: (0, 2)})
+        self.assertEqual(v["hosts"][0]["cat"], "flagged")
+        lanes = {l["lane"]: l["ticks"] for l in v["lanes"]}
+        self.assertEqual(lanes["Checks"][0]["lvl"], "warn")
+        self.assertEqual(lanes["Alerts"][0]["lvl"], "bad")
+        self.assertNotIn("body", json.dumps(v))  # metadata only
+
     def test_suspicious_probe_and_time_bomb(self):
         r = self.report([
             {"type": "probe", "op": "exists", "path": "/home/player/win/AppData/Roaming/.minecraft/launcher_accounts.json",

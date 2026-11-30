@@ -111,8 +111,51 @@ button:disabled { opacity: .4; cursor: default; }
 .ev-text { word-break: break-all; }
 .ev-by { color: var(--mute); max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ev.k-token .ev-text, .ev.k-probe .ev-text, .ev.k-delay .ev-text, .ev.k-loader .ev-text { color: var(--amber); }
-.ev.k-exec .ev-text, .ev.k-process .ev-text, .ev.k-stage2 .ev-text { color: var(--red); }
+.ev.k-exec .ev-text, .ev.k-process .ev-text, .ev.k-stage2 .ev-text, .ev.k-cpu .ev-text { color: var(--red); }
+.ev.k-check .ev-text, .ev.k-reflect .ev-text, .ev.k-native .ev-text { color: var(--amber); }
 .ev.k-http .ev-text { color: var(--ink); }
+/* live charts - categorical: game/other/flagged = aqua/blue/critical (validated on the panel surface, dark);
+   severity uses the fixed status steps, always together with a legend label */
+.viz { --c-game: #00a888; --c-other: #338ced; --c-flagged: #dc3c3d; --c-info: #338ced; --c-warn: #fbb315; --c-bad: #dc3c3d; margin: 4px 0 12px; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 8px; margin-bottom: 10px; }
+.tile { padding: 10px 12px; border-radius: 10px; background: var(--panel2); border: 1px solid var(--line); }
+.tile-v { font-size: 22px; font-weight: 800; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
+.tile-l { color: var(--mute); font-size: 11px; text-transform: uppercase; letter-spacing: .08em; }
+.tile.warn { box-shadow: inset 3px 0 0 var(--c-warn); }
+.tile.bad { box-shadow: inset 3px 0 0 var(--c-bad); }
+.vpanel { padding: 10px 12px 8px; margin-bottom: 10px; border-radius: 10px; background: var(--bg); border: 1px solid var(--line); }
+.vhead { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+.vlegend { display: flex; gap: 14px; flex-wrap: wrap; color: var(--mute); font-size: 12px; }
+.vlegend span { display: inline-flex; align-items: center; gap: 6px; }
+.sw { display: inline-block; width: 10px; height: 10px; border-radius: 3px; }
+.sw.game { background: var(--c-game); } .sw.other { background: var(--c-other); } .sw.flagged { background: var(--c-flagged); }
+.sw.info { background: var(--c-info); border-radius: 50%; } .sw.warn { background: var(--c-warn); border-radius: 50%; } .sw.bad { background: var(--c-bad); border-radius: 50%; }
+.vchart { display: block; width: 100%; height: auto; overflow: visible; }
+.vchart .vgrid { stroke: var(--line); stroke-width: 1; }
+.vchart .vbase { stroke: #3a4458; stroke-width: 1; }
+.vchart .vlane { stroke: var(--line); stroke-width: 1; stroke-dasharray: 2 4; }
+.vchart .vaxis { fill: var(--mute); font-size: 11px; font-variant-numeric: tabular-nums; }
+.vchart .vlabel { fill: var(--ink); font-size: 12px; }
+.vchart .vempty { fill: var(--mute); font-size: 13px; }
+.vchart .vmark { stroke: var(--mute); stroke-width: 1; stroke-dasharray: 4 3; }
+.vchart .vmark-t { fill: var(--mute); font-size: 10px; }
+.vchart .vbar.game { fill: var(--c-game); } .vchart .vbar.other { fill: var(--c-other); } .vchart .vbar.flagged { fill: var(--c-flagged); }
+.vchart .vhit { fill: transparent; cursor: crosshair; }
+.vchart .vhit:hover { fill: rgba(255, 255, 255, .05); }
+.vchart .vtick { stroke: var(--bg); stroke-width: 2; cursor: pointer; }
+.vchart .vtick.info { fill: var(--c-info); } .vchart .vtick.warn { fill: var(--c-warn); } .vchart .vtick.bad { fill: var(--c-bad); }
+.vchart .vtick:hover { stroke: var(--ink); }
+.hosts { list-style: none; margin: 4px 0 0; padding: 0; }
+.hosts li { display: grid; grid-template-columns: minmax(140px, 260px) 1fr 120px 120px; gap: 10px; align-items: center; padding: 3px 0; cursor: default; }
+.hname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.htrack { height: 10px; background: var(--panel2); border-radius: 4px; overflow: hidden; }
+.hbar { display: block; height: 100%; border-radius: 0 4px 4px 0; }
+.hbar.game { background: var(--c-game); } .hbar.other { background: var(--c-other); } .hbar.flagged { background: var(--c-flagged); }
+.hval { color: var(--mute); font-size: 12px; font-variant-numeric: tabular-nums; text-align: right; }
+.htags { display: flex; gap: 4px; justify-content: flex-end; overflow: hidden; }
+.viztip { position: fixed; z-index: 50; max-width: 420px; padding: 8px 10px; border-radius: 8px; background: #1d2433; border: 1px solid #333d52;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, .45); color: var(--ink); font-size: 12px; pointer-events: none; word-break: break-word; }
+.viztip-h { font-weight: 700; margin-bottom: 2px; }
 .log summary, .raw summary { cursor: pointer; color: var(--mute); margin: 10px 0 6px; }
 pre { margin: 0; padding: 12px; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; overflow: auto; max-height: 360px; font: 12px/1.45 var(--mono); color: #c3cad6; white-space: pre-wrap; word-break: break-all; }
 .crash { margin-top: 10px; padding: 10px 12px; border-radius: 10px; background: var(--red-bg); color: #ffd6d7; white-space: pre-wrap; font-size: 13px; }

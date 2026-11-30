@@ -1238,6 +1238,9 @@ def live_view(work: Path) -> dict[str, Any]:
                 "clipboard": f"clipboard {e.get('op')}: {str(e.get('text', ''))[:60]}",
                 "capability": f"contains {e.get('what')} code",
                 "socket": f"socket {e.get('host') or e.get('address')}:{e.get('port')}",
+                "check": f"checked {e.get('what')}", "reflect": f"reflection: {e.get('target')}",
+                "thread": f"started thread {e.get('name')!r}", "native": f"loaded native library {e.get('lib')}",
+                "cpu": f"thread {e.get('thread')!r} kept a CPU core busy for {e.get('seconds')}s ({e.get('load')}%)",
                 "error": f"observer: {e.get('what')}"}.get(t, t)
         feed.append({"t": _rel(e.get("t"), None), "src": "game", "kind": t, "text": str(text)[:240], "by": _short_by(e.get("by", ""))})
     if start_epoch is None:
@@ -1265,11 +1268,128 @@ def live_view(work: Path) -> dict[str, Any]:
             continue
         feed.append({"t": _rel(None, start_epoch, e.get("t")), "src": "net", "kind": t, "text": text[:240], "by": ""})
     feed.sort(key=lambda x: (x["t"] is None, x["t"] or 0))
+    viz = live_viz(work, start_epoch, status)
     log_tail = [_LOG_SECRETS.sub(lambda m: (m.group(1) or "") + "•••", l)[:300] for l in _tail_lines(work / "out" / "game.log", 24 * 1024)[-40:]]
     elapsed = round(time.time() - status["startedAt"], 1) if status.get("startedAt") else None
     return {"game": {k: status.get(k) for k in ("phase", "titleAt", "worldAt", "worldJoined", "world", "bootSeconds",
                                                 "crash", "modName", "observeSeconds", "gl", "backend", "multiplayer")},
-            "elapsed": elapsed, "feed": feed[-150:], "log": log_tail}
+            "elapsed": elapsed, "feed": feed[-150:], "log": log_tail, "viz": viz}
+
+
+LIVE_BUCKET = 5  # seconds per traffic bar
+LIVE_LANES = ["Network", "Files", "Programs", "Checks", "Code", "Alerts"]
+
+
+def _host_category(host: str, tag: str, kind: str) -> str:
+    if kind == "tcp" or tag in SUSPICIOUS_TAGS:
+        return "flagged"
+    return "game" if GAME_HOSTS.search(host or "") else "other"
+
+
+def live_viz(work: Path, start_epoch: float | None, status: dict[str, Any]) -> dict[str, Any]:
+    """Aggregates for the dashboard charts: traffic per 5 s, contacted hosts, activity lanes. Metadata only."""
+    traffic: dict[int, dict[str, int]] = {}
+    hosts: dict[str, dict[str, Any]] = {}
+    stats = {"requests": 0, "hosts": 0, "bytesOut": 0, "dns": 0, "tcp": 0, "tls": 0, "alerts": 0, "flagged": 0}
+    lanes: dict[str, list] = {k: [] for k in LIVE_LANES}
+
+    def tick(lane: str, t: float | None, lvl: str, text: str) -> None:
+        if t is not None and t >= 0:
+            lanes[lane].append({"t": t, "lvl": lvl, "text": text[:160]})
+            if lvl == "bad":
+                stats["alerts"] += 1
+
+    for e in _read_jsonl(work / "log" / "sinkhole.jsonl", 4 * 1024 * 1024):
+        kind = e.get("type")
+        t = _rel(None, start_epoch, e.get("t"))
+        if kind == "dns":
+            stats["dns"] += 1
+            name = str(e.get("name", ""))
+            if not GAME_HOSTS.search(name):
+                tick("Network", t, "warn" if MINING_HOST.search(name) else "info", f"DNS {name}")
+        elif kind in ("http", "tcp"):
+            host = str(e.get("host") or f"port {e.get('port')}")
+            tag = "raw TCP" if kind == "tcp" else str(e.get("tag") or "")
+            cat = _host_category(host, tag, kind)
+            size = int(e.get("bodyLen") or 0)
+            stats["requests"] += 1
+            stats["bytesOut"] += size
+            stats["tcp"] += kind == "tcp"
+            stats["flagged"] += cat == "flagged"
+            if t is not None and t >= 0:
+                b = traffic.setdefault(int(t // LIVE_BUCKET), {"game": 0, "other": 0, "flagged": 0, "bytes": 0})
+                b[cat] += 1
+                b["bytes"] += size
+            h = hosts.setdefault(host, {"host": host, "req": 0, "bytes": 0, "cat": cat, "tags": [], "first": t, "last": t})
+            h["req"] += 1
+            h["bytes"] += size
+            h["last"] = t
+            if cat == "flagged":
+                h["cat"] = "flagged"
+            if tag and tag not in h["tags"]:
+                h["tags"].append(tag)
+            if cat != "game":
+                what = f"TCP port {e.get('port')}" if kind == "tcp" else f"{e.get('method')} {host}{str(e.get('path', ''))[:60]}"
+                tick("Network", t, "bad" if cat == "flagged" else "info", f"{what} · {size} B" + (f" · {tag}" if tag else ""))
+        elif kind == "tls_error":
+            stats["tls"] += 1
+    for e in _read_jsonl(work / "out" / "events.jsonl", 4 * 1024 * 1024):
+        kind, by = e.get("type"), e.get("by") or ""
+        t = _rel(e.get("t"), None)
+        if kind in ("file", "probe"):
+            path = str(e.get("path", ""))
+            what = next((n for n, rx in SENSITIVE if rx.search(path)), "")
+            if kind == "file" and e.get("op") == "write":
+                if PERSIST.search(path) or EXE_DROP.search(path):
+                    tick("Files", t, "bad", f"wrote {path}")
+                elif not NOISE_WRITES.search(path):
+                    tick("Files", t, "info", f"wrote {path}")
+            elif what and by:
+                tick("Files", t, "warn", f"{'read' if kind == 'file' else 'looked for'} {what}: {path}")
+        elif kind in ("process", "exec") and by:
+            cmd = str(e.get("cmd", ""))
+            if not SYSTEM_INFO.match(cmd.strip()):
+                tick("Programs", t, "bad" if SHELLS.search(cmd) or PERSIST_CMD.search(cmd) else "warn", f"{'started' if kind == 'process' else 'tried to run'} {cmd[:100]}")
+        elif kind == "check" and by:
+            what = str(e.get("what"))
+            tick("Checks", t, "warn" if CHECK_WEIGHTS.get(what, 0) >= 2 else "info", f"checked {what}")
+        elif kind == "env" and by and e.get("what") in CHECK_WEIGHTS:
+            tick("Checks", t, "warn" if CHECK_WEIGHTS[e["what"]] >= 2 else "info", f"checked {e['what']}")
+        elif kind == "reflect" and by:
+            target = str(e.get("target", ""))
+            if _sensitive_reflection(target):
+                tick("Code", t, "warn", f"reflection: {target}")
+        elif kind == "thread" and by:
+            name = str(e.get("name", ""))
+            tick("Code", t, "warn" if THREAD_MIMIC.match(name) else "info", f"started thread {name!r}")
+        elif kind in ("loader", "capability", "native"):
+            text = {"loader": f"own class loader {e.get('loader')}", "capability": f"contains {e.get('what')} code",
+                    "native": f"loaded native library {e.get('lib')}"}[kind]
+            tick("Code", t, "warn", text)
+        elif kind == "stage2":
+            tick("Code", t, "bad", "ran downloaded code")
+        elif kind == "delay" and int(e.get("ms") or 0) >= TIME_BOMB_MS:
+            tick("Code", t, "warn", f"wanted to wait {int(e['ms']) // 1000}s (skipped)")
+        elif kind == "token":
+            tick("Alerts", t, "warn", "asked for the session token")
+        elif kind == "dpapi":
+            tick("Alerts", t, "warn" if e.get("direct") else "bad", "DPAPI decryption" + (" code" if e.get("direct") else ""))
+        elif kind == "clipboard" and e.get("op") == "write":
+            text = str(e.get("text", "")).strip()
+            tick("Alerts", t, "bad" if CRYPTO_ADDR.fullmatch(text) else "warn", f"clipboard set to {text[:40]}")
+        elif kind == "cpu":
+            tick("Alerts", t, "bad" if int(e.get("seconds") or 0) >= MINER_CPU_SECONDS else "warn",
+                 f"thread {e.get('thread')!r} busy {e.get('seconds')}s")
+    stats["hosts"] = len([h for h in hosts.values() if h["cat"] != "game"])
+    stats["events"] = sum(len(v) for v in lanes.values())
+    last = max([b * LIVE_BUCKET + LIVE_BUCKET for b in traffic] + [x["t"] for v in lanes.values() for x in v] + [0])
+    elapsed = round(time.time() - status["startedAt"], 1) if status.get("startedAt") else 0
+    span = max(30.0, float(elapsed or 0), last)
+    return {"bucket": LIVE_BUCKET, "span": round(span, 1),
+            "traffic": [{"t": k * LIVE_BUCKET, **v} for k, v in sorted(traffic.items())][-200:],
+            "hosts": sorted(hosts.values(), key=lambda h: (h["cat"] != "flagged", -h["req"]))[:12],
+            "stats": stats, "marks": {"title": status.get("titleAt"), "world": status.get("worldAt")},
+            "lanes": [{"lane": k, "ticks": v[-100:]} for k, v in lanes.items()]}
 
 
 def main(argv: list[str]) -> int:

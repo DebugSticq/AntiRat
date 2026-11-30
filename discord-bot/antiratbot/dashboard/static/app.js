@@ -177,6 +177,154 @@ function stepper(phase) {
   return h("ol", { class: "steps" }, STEPS.map((s, i) => h("li", { class: i < idx ? "done" : i === idx ? "now" : "", text: s })));
 }
 
+// ---- live charts (plain SVG; colours come from CSS classes, text from textContent only)
+const SVGNS = "http://www.w3.org/2000/svg";
+function svg(tag, attrs, ...children) {
+  const el = document.createElementNS(SVGNS, tag);
+  for (const [k, v] of Object.entries(attrs || {})) if (v !== null && v !== undefined) el.setAttribute(k, String(v));
+  for (const c of children.flat()) if (c) el.append(c instanceof Node ? c : document.createTextNode(String(c)));
+  return el;
+}
+function bytes(n) {
+  if (!n) return "0 B";
+  const u = ["B", "KB", "MB", "GB"]; let i = 0;
+  while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
+  return (i ? n.toFixed(n < 10 ? 1 : 0) : n) + " " + u[i];
+}
+function niceMax(v) {
+  if (v <= 4) return 4;
+  const p = Math.pow(10, Math.floor(Math.log10(v))), f = v / p;
+  return (f <= 2 ? 2 : f <= 5 ? 5 : 10) * p;
+}
+function timeTicks(span) {
+  const step = [5, 10, 15, 30, 60, 120, 300, 600].find((s) => span / s <= 8) || 900;
+  const out = [];
+  for (let t = 0; t <= span + 0.01; t += step) out.push(t);
+  return out;
+}
+
+// one shared tooltip outside the re-rendered view, so a refresh does not leave a stale one behind
+function tip() {
+  let el = document.getElementById("viztip");
+  if (!el) { el = h("div", { id: "viztip", class: "viztip hidden", role: "tooltip" }); document.body.append(el); }
+  return el;
+}
+function showTip(ev, lines) {
+  const el = tip();
+  fill(el, lines.map((l, i) => h("div", { class: i === 0 ? "viztip-h" : "", text: l })));
+  el.classList.remove("hidden");
+  const pad = 14, r = el.getBoundingClientRect();
+  let x = ev.clientX + pad, y = ev.clientY + pad;
+  if (x + r.width > window.innerWidth - 8) x = ev.clientX - r.width - pad;
+  if (y + r.height > window.innerHeight - 8) y = ev.clientY - r.height - pad;
+  el.style.left = x + "px";
+  el.style.top = y + "px";
+}
+function hideTip() { tip().classList.add("hidden"); }
+function hoverable(el, lines) {
+  el.addEventListener("mousemove", (e) => showTip(e, lines()));
+  el.addEventListener("mouseleave", hideTip);
+  return el;
+}
+
+const CATS = [["game", "game services"], ["other", "other hosts"], ["flagged", "flagged (webhook, paste, raw TCP, …)"]];
+const W = 1000, PADL = 104, PADR = 16;
+
+function legend(items) {
+  return h("div", { class: "vlegend" }, items.map(([cls, label]) => h("span", {}, h("i", { class: "sw " + cls }), label)));
+}
+
+function timeAxis(span, x, y, height) {
+  return timeTicks(span).map((t) => [
+    svg("line", { x1: x(t), x2: x(t), y1: y, y2: y + height, class: "vgrid" }),
+    svg("text", { x: x(t), y: y + height + 14, class: "vaxis", "text-anchor": "middle" }, dur(t))]);
+}
+
+function phaseMarks(marks, x, top, height, labels = true) {
+  return [["title", "title screen"], ["world", "in the world"]].filter(([k]) => marks && marks[k] != null).map(([k, label]) => [
+    svg("line", { x1: x(marks[k]), x2: x(marks[k]), y1: top, y2: top + height, class: "vmark" }),
+    labels ? svg("text", { x: x(marks[k]) + 4, y: top + 10, class: "vmark-t" }, label) : null]);
+}
+
+function trafficChart(v) {
+  const H = 150, top = 8, plotH = H - 30, span = v.span;
+  const x = (t) => PADL + (t / span) * (W - PADL - PADR);
+  const bw = Math.max(3, (v.bucket / span) * (W - PADL - PADR) - 2); // 2px gap between bars
+  const max = niceMax(Math.max(1, ...v.traffic.map((b) => b.game + b.other + b.flagged)));
+  const y = (n) => top + plotH - (n / max) * plotH;
+  const g = svg("svg", { viewBox: `0 0 ${W} ${H + 6}`, class: "vchart", role: "img", "aria-label": "Requests per " + v.bucket + " seconds" });
+  for (const n of [0, max / 2, max]) {
+    g.append(svg("line", { x1: PADL, x2: W - PADR, y1: y(n), y2: y(n), class: n ? "vgrid" : "vbase" }),
+      svg("text", { x: PADL - 8, y: y(n) + 4, class: "vaxis", "text-anchor": "end" }, String(Math.round(n))));
+  }
+  g.append(svg("text", { x: 0, y: top + 10, class: "vaxis" }, "requests"), ...timeAxis(span, x, top + plotH, 0).flat());
+  for (const b of v.traffic) {
+    let base = 0;
+    const segs = CATS.map(([k]) => [k, b[k]]).filter(([, n]) => n > 0);
+    segs.forEach(([k, n], i) => {
+      const y0 = y(base), y1 = y(base + n), hgt = Math.max(1, y0 - y1 - (i ? 2 : 0)); // 2px surface gap between segments
+      const r = i === segs.length - 1 ? Math.min(4, bw / 2, hgt) : 0;
+      const xl = x(b.t) + 1, yt = y1;
+      g.append(svg("path", { class: "vbar " + k, d: r ? `M${xl},${yt + hgt}V${yt + r}Q${xl},${yt} ${xl + r},${yt}H${xl + bw - r}Q${xl + bw},${yt} ${xl + bw},${yt + r}V${yt + hgt}Z`
+        : `M${xl},${yt}h${bw}v${hgt}h${-bw}Z` }));
+      base += n;
+    });
+    g.append(hoverable(svg("rect", { x: x(b.t), y: top, width: bw + 2, height: plotH, class: "vhit" }), () => [
+      `${dur(b.t)} – ${dur(b.t + v.bucket)}`, ...CATS.filter(([k]) => b[k]).map(([k, label]) => `${label.split(" (")[0]}: ${b[k]}`),
+      `sent: ${bytes(b.bytes)}`]));
+  }
+  g.append(...phaseMarks(v.marks, x, top, plotH).flat().filter(Boolean));
+  if (!v.traffic.length) g.append(svg("text", { x: (PADL + W) / 2, y: top + plotH / 2, class: "vempty", "text-anchor": "middle" }, "no network traffic yet"));
+  return g;
+}
+
+function hostBars(v) {
+  if (!v.hosts.length) return null;
+  const max = Math.max(...v.hosts.map((x) => x.req));
+  return h("ul", { class: "hosts" }, v.hosts.map((x) => {
+    const bar = h("span", { class: "hbar " + x.cat });
+    bar.style.width = Math.max(2, 100 * x.req / max) + "%";
+    const row = h("li", {},
+      h("span", { class: "hname mono", text: x.host }),
+      h("span", { class: "htrack" }, bar),
+      h("span", { class: "hval", text: `${x.req} · ${bytes(x.bytes)}` }),
+      h("span", { class: "htags" }, x.tags.map((t) => h("span", { class: "tag " + (x.cat === "flagged" ? "warn" : ""), text: t }))));
+    return hoverable(row, () => [x.host, `${x.req} request(s), ${bytes(x.bytes)} sent`, `first ${dur(x.first)} · last ${dur(x.last)}`,
+      x.cat === "flagged" ? "flagged service" : x.cat === "game" ? "game service (Mojang/Microsoft)" : "other host"]);
+  }));
+}
+
+function activityLanes(v) {
+  const rowH = 24, top = 4, span = v.span, H = top + rowH * v.lanes.length + 22;
+  const x = (t) => PADL + (Math.min(t, span) / span) * (W - PADL - PADR);
+  const g = svg("svg", { viewBox: `0 0 ${W} ${H}`, class: "vchart", role: "img", "aria-label": "Activity of the mod over time" });
+  g.append(...timeAxis(span, x, top, rowH * v.lanes.length).flat());
+  v.lanes.forEach((lane, i) => {
+    const cy = top + i * rowH + rowH / 2;
+    g.append(svg("line", { x1: PADL, x2: W - PADR, y1: cy, y2: cy, class: "vlane" }),
+      svg("text", { x: 0, y: cy + 4, class: "vlabel" }, `${lane.lane} (${lane.ticks.length})`));
+    for (const tk of lane.ticks) {
+      g.append(hoverable(svg("circle", { cx: x(tk.t), cy, r: 4.5, class: "vtick " + tk.lvl }), () => [`${dur(tk.t)} · ${lane.lane}`, tk.text]));
+    }
+  });
+  g.append(...phaseMarks(v.marks, x, top, rowH * v.lanes.length, false).flat().filter(Boolean)); // labelled in the traffic chart
+  return g;
+}
+
+function liveViz(v) {
+  if (!v) return null;
+  const st = v.stats || {};
+  const tiles = [["Requests", st.requests], ["Hosts", st.hosts], ["Data sent", bytes(st.bytesOut)], ["DNS lookups", st.dns],
+    ["Raw TCP", st.tcp, st.tcp ? "warn" : ""], ["Flagged", st.flagged, st.flagged ? "bad" : ""], ["Alarms", st.alerts, st.alerts ? "bad" : ""]];
+  return h("div", { class: "viz" },
+    h("div", { class: "tiles" }, tiles.map(([label, val, cls]) => h("div", { class: "tile " + (cls || "") },
+      h("div", { class: "tile-v", text: String(val ?? 0) }), h("div", { class: "tile-l", text: label })))),
+    h("div", { class: "vpanel" }, h("div", { class: "vhead" }, h("h3", { text: `Network traffic (requests per ${v.bucket}s)` }), legend(CATS)), trafficChart(v)),
+    hostBars(v) ? h("div", { class: "vpanel" }, h("h3", { text: "Contacted hosts" }), hostBars(v)) : null,
+    h("div", { class: "vpanel" }, h("div", { class: "vhead" }, h("h3", { text: "Activity" }),
+      legend([["info", "info"], ["warn", "notable"], ["bad", "alarming"]])), activityLanes(v)));
+}
+
 function liveCard(run) {
   const live = run.live || {}, game = live.game || {};
   const feed = h("ul", { class: "feed" }, (live.feed || []).slice(-80).map((e) =>
@@ -202,7 +350,7 @@ function liveCard(run) {
       h("div", {}, h("h2", { text: run.file }), h("div", { class: "muted", text: who(run.requester) + " · " + run.sha256.slice(0, 16) + "…" })),
       h("div", { class: "right" }, h("span", { class: "pill live-pill", text: game.phase ? (game.phase === "world" && game.multiplayer ? "on " + game.multiplayer : GAME[game.phase] || game.phase) : run.phase }),
         h("div", { class: "muted", text: run.startedAt ? "started " + ago(run.startedAt) : "queued " + ago(run.queuedAt) }))),
-    stepper(run.phase), progress, feed, log,
+    stepper(run.phase), progress, liveViz(live.viz), feed, log,
     game.crash ? h("div", { class: "crash", text: "Crash: " + game.crash }) : null);
 }
 
@@ -216,6 +364,7 @@ async function showLive() {
     const sig = JSON.stringify([d.runs, d.queue, d.error]);
     if (sig === state.liveSig && v.childElementCount) return;
     state.liveSig = sig;
+    hideTip();
     // Remember per run: open game log, scroll positions, whether the user was following the newest lines.
     const atBottom = (el) => el.scrollHeight - el.scrollTop - el.clientHeight < 30;
     const kept = new Map();
