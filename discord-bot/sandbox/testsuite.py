@@ -14,15 +14,16 @@ import argparse
 import concurrent.futures
 import hashlib
 import hmac
+import http.client
 import json
 import os
 import secrets
 import shutil
+import socket
 import subprocess
 import sys
 import time
 import urllib.parse
-import urllib.request
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -50,6 +51,17 @@ def build() -> None:
                     "eclipse-temurin:21-jdk", "bash", "build.sh"], check=True)
 
 
+def local_source(host: str) -> tuple[str, int] | None:
+    """When the worker listens on an address of this machine (e.g. the Docker bridge 172.18.0.1), connect FROM that
+    address. Otherwise Linux may pick the public IP as source, which SANDBOX_ALLOW (rightly) rejects."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.bind((host, 0))
+        return (host, 0)
+    except OSError:
+        return None
+
+
 def run_one(url: str, secret: str, jar: Path, seconds: int, timeout: int) -> dict:
     body = jar.read_bytes()
     query = urllib.parse.urlencode({"name": jar.name, "seconds": seconds, "fresh": 1,
@@ -58,15 +70,21 @@ def run_one(url: str, secret: str, jar: Path, seconds: int, timeout: int) -> dic
     ts, nonce = str(int(time.time())), secrets.token_hex(16)
     msg = f"POST {target} {ts} {nonce} {hashlib.sha256(body).hexdigest()}".encode()
     sig = hmac.new(secret.encode(), msg, hashlib.sha256).hexdigest()
-    req = urllib.request.Request(url + target, data=body, method="POST", headers={
-        "Content-Type": "application/java-archive", "X-AntiRat-Time": ts, "X-AntiRat-Nonce": nonce, "X-AntiRat-Auth": sig})
+    u = urllib.parse.urlsplit(url)
+    conn = http.client.HTTPConnection(u.hostname, u.port or 80, timeout=timeout, source_address=local_source(u.hostname))
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
-            return json.loads(r.read())
-    except urllib.error.HTTPError as ex:
-        return {"verdict": "error", "summary": f"HTTP {ex.code}: {ex.read()[:300].decode(errors='replace')}"}
-    except OSError as ex:
+        conn.request("POST", target, body=body, headers={
+            "Content-Type": "application/java-archive", "X-AntiRat-Time": ts, "X-AntiRat-Nonce": nonce,
+            "X-AntiRat-Auth": sig})
+        r = conn.getresponse()
+        data = r.read()
+        if r.status != 200:
+            return {"verdict": "error", "summary": f"HTTP {r.status}: {data[:300].decode(errors='replace')}"}
+        return json.loads(data)
+    except (OSError, http.client.HTTPException, ValueError) as ex:
         return {"verdict": "error", "summary": str(ex)}
+    finally:
+        conn.close()
 
 
 def check(mod: str, report: dict, exp: dict) -> list[str]:
