@@ -2,7 +2,8 @@
 // AntiRat admin dashboard. Everything is rendered with textContent - no HTML from data ever reaches the page.
 
 const $ = (sel) => document.querySelector(sel);
-const state = { me: null, tab: "overview", timer: null, liveSig: "", history: { offset: 0, q: "", verdict: "" }, scans: { offset: 0, q: "", verdict: "" } };
+const state = { me: null, tab: "overview", timer: null, liveSig: "", compare: new Set(),
+  history: { offset: 0, q: "", verdict: "", host: "", tech: "", since: "", until: "" }, scans: { offset: 0, q: "", verdict: "" } };
 
 function h(tag, props, ...children) {
   const el = document.createElement(tag);
@@ -130,14 +131,136 @@ function bars(counts, order) {
   }));
 }
 
+// ---- overview charts
+const VCLS = { malicious: "bad", suspicious: "warn", nothing: "good", failed: "neutral" };
+
+function dayAxis(days, x, y, every = 5) {
+  return days.map((d, i) => (i % every === 0 || i === days.length - 1) && (days.length - 1 - i >= every / 2 || i === days.length - 1)
+    ? svg("text", { x: x(i), y, class: "vaxis", "text-anchor": "middle" }, d.day.slice(5)) : null);
+}
+
+function verdictTrend(days) {
+  const Wd = 1000, H = 190, top = 8, left = 40, plotH = H - 32, n = days.length;
+  const slot = (Wd - left - 8) / n, bw = Math.max(4, slot - 2);
+  const x = (i) => left + i * slot + slot / 2;
+  const order = ["nothing", "suspicious", "malicious", "failed"];
+  const max = niceMax(Math.max(1, ...days.map((d) => d.runs)));
+  const y = (v) => top + plotH - (v / max) * plotH;
+  const g = svg("svg", { viewBox: `0 0 ${Wd} ${H}`, class: "vchart", role: "img", "aria-label": "Sandbox runs per day by verdict" });
+  for (const v of [0, max / 2, max]) g.append(svg("line", { x1: left, x2: Wd - 8, y1: y(v), y2: y(v), class: v ? "vgrid" : "vbase" }),
+    svg("text", { x: left - 8, y: y(v) + 4, class: "vaxis", "text-anchor": "end" }, String(Math.round(v))));
+  days.forEach((d, i) => {
+    let base = 0;
+    const segs = order.filter((k) => d[k] > 0);
+    segs.forEach((k, j) => {
+      const y0 = y(base), y1 = y(base + d[k]), hgt = Math.max(1, y0 - y1 - (j ? 2 : 0)), xl = x(i) - bw / 2;
+      const r = j === segs.length - 1 ? Math.min(4, bw / 2, hgt) : 0;
+      g.append(svg("path", { class: "vbar v-" + VCLS[k], d: r ? `M${xl},${y1 + hgt}V${y1 + r}Q${xl},${y1} ${xl + r},${y1}H${xl + bw - r}Q${xl + bw},${y1} ${xl + bw},${y1 + r}V${y1 + hgt}Z` : `M${xl},${y1}h${bw}v${hgt}h${-bw}Z` }));
+      base += d[k];
+    });
+    g.append(hoverable(svg("rect", { x: x(i) - slot / 2, y: top, width: slot, height: plotH, class: "vhit" }), () => [d.day, `${d.runs} run(s)` + (d.cached ? `, ${d.cached} from cache` : ""),
+      ...order.filter((k) => d[k]).map((k) => `${(VERDICT[k] || [k])[0]}: ${d[k]}`)]));
+  });
+  g.append(...dayAxis(days, x, H - 8).filter(Boolean));
+  return g;
+}
+
+function lineChart(days, key, fmt, unit) {
+  const Wd = 560, H = 190, top = 10, left = 52, plotH = H - 34, n = days.length; // drawn for a half-width card
+  const pts = days.map((d, i) => [i, d[key]]).filter(([, v]) => v !== null && v !== undefined);
+  const g = svg("svg", { viewBox: `0 0 ${Wd} ${H}`, class: "vchart", role: "img", "aria-label": unit });
+  if (!pts.length) { g.append(svg("text", { x: Wd / 2, y: H / 2, class: "vempty", "text-anchor": "middle" }, "no data yet")); return g; }
+  const max = key === "failedRate" ? 1 : niceMax(Math.max(...pts.map(([, v]) => v)) * 1.1);
+  const slot = (Wd - left - 8) / n, x = (i) => left + i * slot + slot / 2, y = (v) => top + plotH - (v / max) * plotH;
+  for (const v of [0, max / 2, max]) g.append(svg("line", { x1: left, x2: Wd - 8, y1: y(v), y2: y(v), class: v ? "vgrid" : "vbase" }),
+    svg("text", { x: left - 8, y: y(v) + 4, class: "vaxis", "text-anchor": "end" }, fmt(v)));
+  // break the line at missing days instead of drawing through them
+  let d = "", prev = null;
+  for (const [i, v] of pts) { d += (prev === i - 1 ? "L" : "M") + x(i).toFixed(1) + "," + y(v).toFixed(1); prev = i; }
+  g.append(svg("path", { d, class: "vline" }));
+  const cross = svg("line", { x1: 0, x2: 0, y1: top, y2: top + plotH, class: "vcross hidden" });
+  const dot = svg("circle", { r: 4.5, class: "vdot hidden" });
+  g.append(cross, dot);
+  days.forEach((day, i) => {
+    const hit = svg("rect", { x: x(i) - slot / 2, y: top, width: slot, height: plotH, class: "vhit" });
+    hit.addEventListener("mouseenter", () => {
+      cross.setAttribute("x1", x(i)); cross.setAttribute("x2", x(i)); cross.classList.remove("hidden");
+      if (day[key] !== null && day[key] !== undefined) { dot.setAttribute("cx", x(i)); dot.setAttribute("cy", y(day[key])); dot.classList.remove("hidden"); } else dot.classList.add("hidden");
+    });
+    hit.addEventListener("mouseleave", () => { cross.classList.add("hidden"); dot.classList.add("hidden"); });
+    g.append(hoverable(hit, () => [day.day, day[key] === null || day[key] === undefined ? "no runs" : `${unit}: ${fmt(day[key])}`]));
+  });
+  g.append(...dayAxis(days, x, H - 8, 7).filter(Boolean));
+  return g;
+}
+
+function topList(title, rows, onClick, empty_) {
+  if (!rows.length) return card(title, empty(empty_));
+  const max = Math.max(...rows.map((r) => r.n));
+  return card(title, h("ul", { class: "hosts toplist" }, rows.map((r) => {
+    const bar = h("span", { class: "hbar " + (r.cls || "other") });
+    bar.style.width = Math.max(3, 100 * r.n / max) + "%";
+    const li = h("li", {}, h("span", { class: "hname mono", text: r.label }), h("span", { class: "htrack" }, bar), h("span", { class: "hval", text: String(r.n) }),
+      r.extra ? r.extra : h("span"));
+    if (onClick) { li.classList.add("clickable"); li.addEventListener("click", () => onClick(r)); }
+    return hoverable(li, () => [r.label, `${r.n}× ` + (r.hint || ""), onClick ? "click to open" : ""].filter(Boolean));
+  })));
+}
+
+function meter(label, used, total, fmt) {
+  const pct = total ? Math.min(100, 100 * used / total) : 0;
+  const fillEl = h("div", { class: "bar-fill " + (pct > 90 ? "bad" : pct > 75 ? "warn" : "good") });
+  fillEl.style.width = pct.toFixed(1) + "%";
+  return h("div", { class: "bar-row meter" }, h("span", { class: "bar-label", text: label }), h("div", { class: "bar" }, fillEl),
+    h("span", { class: "bar-n", text: fmt(used, total, pct) }));
+}
+
+function healthCard(hl) {
+  if (!hl) return null;
+  const mem = hl.memory || {}, disk = hl.disk || {};
+  return card("Sandbox host",
+    h("div", { class: "bars" },
+      meter("CPU load", (hl.load || [0])[0], hl.cpus || 1, (u, t) => `${u.toFixed(2)} / ${t} cores`),
+      mem.MemTotal ? meter("Memory", mem.MemTotal - (mem.MemAvailable || 0), mem.MemTotal, (u, t) => `${bytes(u)} / ${bytes(t)}`) : null,
+      disk.total ? meter("Disk", disk.used, disk.total, (u, t) => `${bytes(t - u)} free`) : null,
+      meter("Runs", hl.running, hl.parallel || 1, (u, t) => `${u} running · ${hl.waiting} waiting (max ${hl.queueLimit})`)),
+    h("div", { class: "kv" }, h("span", { text: "Stored jars" }), h("span", { text: String(hl.storedJars ?? "–") }),
+      h("span", { text: "Images" }), h("span", {}, (hl.images || []).length ? hl.images.map((i) => h("div", { class: "mono small", text: `${i.image} · ${i.size} · ${i.created}` })) : "–")));
+}
+
+function suiteCard(su) {
+  if (!su) return card("Test rats", empty("No test-suite run yet - on the host: sudo python3 discord-bot/sandbox/testsuite.py"));
+  const ok = su.passed === su.total;
+  return card("Test rats",
+    h("div", { class: "suite-head" }, h("span", { class: "pill " + (ok ? "good" : "bad"), text: `${su.passed}/${su.total} as expected` }),
+      h("span", { class: "muted", text: `${ago(su.time)} · ${dur(su.seconds)}` })),
+    h("div", { class: "suite" }, su.results.map((r) => hoverable(h("div", { class: "suite-t " + (r.ok ? "ok" : "fail") },
+      h("span", { class: "suite-i", text: r.ok ? "✓" : "✕" }), h("span", { text: r.mod })),
+      () => [r.mod, `got ${r.verdict}, expected ${r.expected}`, ...(r.problems || [])]))));
+}
+
+function notifyButton() {
+  if (!("Notification" in window)) return null;
+  const on = notifyEnabled() && Notification.permission === "granted";
+  return h("button", { class: "ghost", type: "button", text: on ? "🔔 Notifications on" : "🔕 Notify me about rats", onclick: async () => {
+    if (on) { setNotify(false); toast("Notifications off"); showOverview(); return; }
+    const p = await Notification.requestPermission();
+    if (p === "granted") { setNotify(true); toast("You will be notified when a run finds a rat (while this tab is open)"); }
+    else toast("The browser blocked notifications", true);
+    showOverview();
+  } });
+}
+
 async function showOverview() {
   const v = $("#view");
   every(10000, async () => {
-    let o, hist, scans;
+    let o, hist, scans, st;
     try {
       [o, hist, scans] = await Promise.all([api("/api/overview"), api("/api/history?limit=6"), api("/api/scans?limit=6")]);
     } catch (e) { if (state.me) toast(e.message, true); return; }
+    try { st = await api("/api/stats"); } catch (e) { st = { error: e.message }; }
     if (state.tab !== "overview") return;
+    const days = (st && st.days) || [], top = (st && st.top) || {};
     const sb = o.sandbox, hs = (sb.health && sb.health.stats) || {};
     const sbState = !sb.enabled ? ["not enabled", "muted"] : sb.ready ? ["ready", "good"] : ["offline", "bad"];
     fill(v, 
@@ -164,8 +287,33 @@ async function showOverview() {
             h("span", { text: "Latency" }), h("span", { text: o.bot.latencyMs != null ? o.bot.latencyMs + " ms" : "–" })))),
       h("div", { class: "grid2" },
         card("Latest sandbox runs", runTable(hist.items || [], true)),
-        card("Latest scans", scanTable(scans.items || [], true))));
+        card("Latest scans", scanTable(scans.items || [], true))),
+      h("div", { class: "section-head trends" }, h("h1", { text: "Trends · last 30 days" }), notifyButton()),
+      st && st.error ? h("div", { class: "banner inline", text: "Statistics: " + st.error }) : null,
+      days.length ? card(null, h("div", { class: "vhead" }, h("h2", { text: "Sandbox runs per day" }),
+        legend([["v-good", "nothing found"], ["v-warn", "suspicious"], ["v-bad", "malicious"], ["v-neutral", "inconclusive"]])), verdictTrend(days)) : null,
+      days.length ? h("div", { class: "grid2" },
+        card("Inconclusive runs (share per day)", lineChart(days, "failedRate", (v) => Math.round(v * 100) + "%", "inconclusive")),
+        card("Boot time until the title screen", lineChart(days, "boot", (v) => dur(v), "average boot"))) : null,
+      h("div", { class: "grid2" },
+        topList("Most contacted hosts (malicious/suspicious runs)", (top.hosts || []).map(([host, n]) => ({ label: host, n, cls: "flagged", hint: "runs", host })),
+          (r) => searchHost(r.host), "No suspicious hosts yet."),
+        topList("Techniques", (top.techniques || []).map(([t, n]) => ({ label: t, n, cls: "other", hint: "runs", t })), (r) => searchTech(r.t), "Nothing detected yet.")),
+      h("div", { class: "grid2" },
+        topList("Webhooks", (top.webhooks || []).map(([w, n]) => ({ label: w, n, cls: "flagged", hint: "runs", host: w.split("/")[0] })), (r) => searchHost(r.host), "No webhooks seen."),
+        topList("Most scanned files", (top.files || []).map((f) => ({ label: f.file, n: f.count, cls: VCLS[f.verdict] === "bad" ? "flagged" : "other", hint: "scans · last verdict " + f.verdict, id: f.id, extra: pill(f.verdict) })),
+          (r) => openReport(r.id), "No files yet.")),
+      h("div", { class: "grid2" }, suiteCard(st && st.testsuite), healthCard(st && st.health)));
   });
+}
+
+function searchTech(t) {
+  const words = { "session token theft": "session token", "Discord token theft": "Discord token", "browser data theft": "fake browser",
+    "wallet theft": "fake wallet", "searching for secrets": "looked for", "VM/sandbox checks": "VM/sandbox", "spreading": "spreads",
+    "crypto miner": "crypto min", "hidden reflection": "reflection", "downloaded code": "downloaded", "webhook/paste upload": "uploaded",
+    "camouflage": "imitate", "hidden program": "program", "raw connections": "raw connections", "remote control": "WebSocket" };
+  Object.assign(state.history, { offset: 0, q: "", verdict: "", host: "", tech: words[t] || t, since: "", until: "" });
+  if (location.hash === "#history") showHistory(); else location.hash = "#history";
 }
 
 // ------------------------------------------------------------------------------------------ live
@@ -241,9 +389,11 @@ function timeAxis(span, x, y, height) {
 }
 
 function phaseMarks(marks, x, top, height, labels = true) {
-  return [["title", "title screen"], ["world", "in the world"]].filter(([k]) => marks && marks[k] != null).map(([k, label]) => [
+  const list = [["title", "title screen"], ["world", "in the world"]].filter(([k]) => marks && marks[k] != null);
+  const close = list.length === 2 && Math.abs(x(marks.world) - x(marks.title)) < 90; // second label one line lower
+  return list.map(([k, label], i) => [
     svg("line", { x1: x(marks[k]), x2: x(marks[k]), y1: top, y2: top + height, class: "vmark" }),
-    labels ? svg("text", { x: x(marks[k]) + 4, y: top + 10, class: "vmark-t" }, label) : null]);
+    labels ? svg("text", { x: x(marks[k]) + 4, y: top + 10 + (close && i ? 12 : 0), class: "vmark-t" }, label) : null]);
 }
 
 function trafficChart(v) {
@@ -289,8 +439,13 @@ function hostBars(v) {
       h("span", { class: "htrack" }, bar),
       h("span", { class: "hval", text: `${x.req} · ${bytes(x.bytes)}` }),
       h("span", { class: "htags" }, x.tags.map((t) => h("span", { class: "tag " + (x.cat === "flagged" ? "warn" : ""), text: t }))));
+    if (x.cat !== "game" && !x.host.startsWith("port ")) {
+      row.classList.add("clickable");
+      row.addEventListener("click", () => searchHost(x.host));
+    }
     return hoverable(row, () => [x.host, `${x.req} request(s), ${bytes(x.bytes)} sent`, `first ${dur(x.first)} · last ${dur(x.last)}`,
-      x.cat === "flagged" ? "flagged service" : x.cat === "game" ? "game service (Mojang/Microsoft)" : "other host"]);
+      x.cat === "flagged" ? "flagged service" : x.cat === "game" ? "game service (Mojang/Microsoft)" : "other host",
+      x.cat !== "game" ? "click: all scans that contacted this host" : ""].filter(Boolean));
   }));
 }
 
@@ -311,16 +466,127 @@ function activityLanes(v) {
   return g;
 }
 
-function liveViz(v) {
-  if (!v) return null;
+// ---- bait status board, data flow, threads, file tree (live view and finished report)
+const BAIT_STATE = { untouched: ["untouched", ""], looked: ["searched for", "warn"], read: ["read", "warn"], sent: ["SENT", "bad"] };
+
+function baitBoard(v) {
+  const baits = v.baits || [];
+  if (!baits.length) return null;
+  return h("div", { class: "vpanel" }, h("div", { class: "vhead" }, h("h3", { text: "Decoys" }),
+    legend([["s-none", "untouched"], ["warn", "searched / read"], ["bad", "sent out"]])),
+    h("div", { class: "baits" }, baits.map((b) => {
+      const [label, cls] = BAIT_STATE[b.state] || [b.state, ""];
+      return hoverable(h("div", { class: "bait " + (cls || "idle") },
+        h("div", { class: "bait-n", text: b.name }),
+        h("div", { class: "bait-s", text: label + (b.to && b.to.length ? " → " + b.to.join(", ") : "") })),
+      () => [b.name, label + (b.to && b.to.length ? " to " + b.to.join(", ") : ""),
+        b.state === "untouched" ? "the mod never went near this decoy" : "decoy values are fake - only the sandbox knows them"]);
+    })));
+}
+
+function dataFlow(v) {
+  const baits = (v.baits || []).filter((b) => b.state !== "untouched");
+  const hosts = (v.hosts || []).filter((x) => x.cat !== "game").slice(0, 8);
+  if (!baits.length && !hosts.length) return null;
+  const rowH = 30, n = Math.max(baits.length, hosts.length, 1), H = n * rowH + 20;
+  const LX = 210, MX = W / 2, RX = W - 260;
+  const g = svg("svg", { viewBox: `0 0 ${W} ${H}`, class: "vchart", role: "img", "aria-label": "Data flow from decoys through the mod to hosts" });
+  const ly = (i) => 10 + rowH * (i + 0.5) * n / Math.max(baits.length, 1);
+  const ry = (i) => 10 + rowH * (i + 0.5) * n / Math.max(hosts.length, 1);
+  const my = H / 2;
+  const curve = (x1, y1, x2, y2) => `M${x1},${y1}C${(x1 + x2) / 2},${y1} ${(x1 + x2) / 2},${y2} ${x2},${y2}`;
+  baits.forEach((b, i) => {
+    const sent = b.state === "sent";
+    g.append(svg("path", { d: curve(LX + 8, ly(i), MX - 34, my), class: "vflow " + (sent ? "bad" : "warn") + (b.state === "looked" ? " dashed" : "") }));
+    g.append(svg("circle", { cx: LX, cy: ly(i), r: 5, class: "vtick " + (sent ? "bad" : "warn") }),
+      svg("text", { x: LX - 12, y: ly(i) + 4, class: "vlabel", "text-anchor": "end" }, b.name));
+  });
+  hosts.forEach((x, i) => {
+    const gotIt = (x.got || []).length > 0;
+    g.append(svg("path", { d: curve(MX + 34, my, RX - 8, ry(i)), class: "vflow " + (gotIt ? "bad thick" : x.cat === "flagged" ? "bad" : "info") }));
+    g.append(hoverable(svg("circle", { cx: RX, cy: ry(i), r: 5, class: "vtick " + (gotIt || x.cat === "flagged" ? "bad" : "info") }),
+      () => [x.host, `${x.req} request(s), ${bytes(x.bytes)} sent`, gotIt ? "received: " + x.got.join(", ") : "no decoy values seen in the data"]),
+    svg("text", { x: RX + 12, y: ry(i) + 4, class: "vlabel mono" }, x.host.length > 34 ? x.host.slice(0, 33) + "…" : x.host));
+  });
+  g.append(svg("rect", { x: MX - 34, y: my - 16, width: 68, height: 32, rx: 8, class: "vnode" }),
+    svg("text", { x: MX, y: my + 5, class: "vlabel", "text-anchor": "middle" }, "mod"));
+  if (!baits.length) g.append(svg("text", { x: LX, y: my + 4, class: "vempty", "text-anchor": "end" }, "no decoy touched"));
+  if (!hosts.length) g.append(svg("text", { x: RX, y: my + 4, class: "vempty" }, "no connection"));
+  return h("div", { class: "vpanel" }, h("div", { class: "vhead" }, h("h3", { text: "Data flow" }),
+    legend([["warn", "decoy searched/read"], ["bad", "sent / flagged host"], ["info", "other host"]])), g);
+}
+
+function spark(load, span) {
+  const Wd = 180, Hd = 26;
+  const g = svg("svg", { viewBox: `0 0 ${Wd} ${Hd}`, class: "spark", role: "img", "aria-label": "CPU load over time" });
+  g.append(svg("line", { x1: 0, x2: Wd, y1: Hd - 1, y2: Hd - 1, class: "vbase" }));
+  if (load.length) {
+    // the thread's own lifetime, so a short busy phase is not squeezed into a few pixels of a long run
+    const t0 = load[0][0], t1 = Math.max(t0 + 10, load[load.length - 1][0]);
+    const pts = load.map(([t, l]) => `${((t - t0) / (t1 - t0) * (Wd - 4) + 2).toFixed(1)},${(Hd - 2 - Math.min(100, l) / 100 * (Hd - 4)).toFixed(1)}`);
+    if (pts.length === 1) pts.push(`${Wd - 2},${pts[0].split(",")[1]}`);
+    g.append(svg("polyline", { points: pts.join(" "), class: "vline" }));
+  }
+  return g;
+}
+
+function threadPanel(v) {
+  const threads = v.threads || [], progs = v.programs || [];
+  if (!threads.length && !progs.length) return null;
+  return h("div", { class: "vpanel" }, h("div", { class: "vhead" }, h("h3", { text: "Threads & programs of the mod" }),
+    h("span", { class: "muted small", text: "CPU: share of one core, every 10 s" })),
+    h("ul", { class: "threads" },
+      threads.map((t) => {
+        const max = Math.max(0, ...t.load.map((x) => x[1]));
+        return hoverable(h("li", {},
+          h("span", { class: "tname " + (t.mimic ? "bad-text" : ""), text: (t.mimic ? "⚠ " : "") + t.name }),
+          spark(t.load, v.span),
+          h("span", { class: "tval " + (t.busy >= 30 ? "bad-text" : ""), text: t.load.length ? `max ${max}%` + (t.busy ? ` · busy ${t.busy}s` : "") : "idle" }),
+          h("span", { class: "muted tby", text: t.by })),
+        () => [t.name, t.mimic ? "named like a game/JVM thread - disguise" : "thread started by the mod", t.load.length ? `max ${max}% of a core` : "no measurable CPU", t.by]);
+      }),
+      progs.map((x) => h("li", { class: "prog" },
+        h("span", { class: "tname " + (x.lvl === "bad" ? "bad-text" : "warn-text"), text: (x.ran ? "▶ " : "✕ ") + x.cmd }),
+        h("span", { class: "muted", text: x.ran ? "started" : "start attempt (blocked)" }),
+        h("span", { class: "muted tby", text: x.by })))));
+}
+
+const TREE_OPEN = new Map(); // folder path -> open/closed as the user left it (survives the live refresh)
+function fileTree(v) {
+  const roots = v.files || [];
+  if (!roots.length) return null;
+  const node = (n, depth, parent = "") => {
+    const key = parent + "/" + n.name;
+    const label = h("span", { class: "fnode" }, h("i", { class: "dot " + n.lvl }), h("span", { class: "mono", text: n.name }),
+      n.ops.map((o) => h("span", { class: "tag " + (o === "read" || o === "write" ? "bad" : o === "found" ? "warn" : ""), text: o })),
+      h("span", { class: "muted small", text: n.hits > 1 ? ` ${n.hits}×` : "" }));
+    if (!n.kids.length) return h("li", { class: "leaf" }, label);
+    const d = h("details", { open: TREE_OPEN.has(key) ? TREE_OPEN.get(key) : (depth < 2 || n.lvl !== "info") },
+      h("summary", {}, label), h("ul", {}, n.kids.map((k) => node(k, depth + 1, key))));
+    d.addEventListener("toggle", () => TREE_OPEN.set(key, d.open));
+    return h("li", {}, d);
+  };
+  return h("div", { class: "vpanel" }, h("div", { class: "vhead" }, h("h3", { text: "Touched files (fake Windows PC)" }),
+    legend([["info", "written"], ["warn", "searched"], ["bad", "read / autostart"]])),
+    h("ul", { class: "ftree" }, roots.map((r) => node(r, 0))));
+}
+
+function liveViz(v, opts = {}) {
+  if (!v || v.error) return null;
   const st = v.stats || {};
   const tiles = [["Requests", st.requests], ["Hosts", st.hosts], ["Data sent", bytes(st.bytesOut)], ["DNS lookups", st.dns],
     ["Raw TCP", st.tcp, st.tcp ? "warn" : ""], ["Flagged", st.flagged, st.flagged ? "bad" : ""], ["Alarms", st.alerts, st.alerts ? "bad" : ""]];
   return h("div", { class: "viz" },
     h("div", { class: "tiles" }, tiles.map(([label, val, cls]) => h("div", { class: "tile " + (cls || "") },
       h("div", { class: "tile-v", text: String(val ?? 0) }), h("div", { class: "tile-l", text: label })))),
+    opts.screen ? h("div", { class: "vpanel screen" }, h("div", { class: "vhead" }, h("h3", { text: "Game screen" }),
+      h("span", { class: "muted small", text: "updated every 5 s" })), opts.screen) : null,
+    baitBoard(v),
     h("div", { class: "vpanel" }, h("div", { class: "vhead" }, h("h3", { text: `Network traffic (requests per ${v.bucket}s)` }), legend(CATS)), trafficChart(v)),
+    dataFlow(v),
     hostBars(v) ? h("div", { class: "vpanel" }, h("h3", { text: "Contacted hosts" }), hostBars(v)) : null,
+    threadPanel(v),
+    fileTree(v),
     h("div", { class: "vpanel" }, h("div", { class: "vhead" }, h("h3", { text: "Activity" }),
       legend([["info", "info"], ["warn", "notable"], ["bad", "alarming"]])), activityLanes(v)));
 }
@@ -350,8 +616,29 @@ function liveCard(run) {
       h("div", {}, h("h2", { text: run.file }), h("div", { class: "muted", text: who(run.requester) + " · " + run.sha256.slice(0, 16) + "…" })),
       h("div", { class: "right" }, h("span", { class: "pill live-pill", text: game.phase ? (game.phase === "world" && game.multiplayer ? "on " + game.multiplayer : GAME[game.phase] || game.phase) : run.phase }),
         h("div", { class: "muted", text: run.startedAt ? "started " + ago(run.startedAt) : "queued " + ago(run.queuedAt) }))),
-    stepper(run.phase), progress, liveViz(live.viz), feed, log,
+    stepper(run.phase), progress, liveViz(live.viz, { screen: screenImg(run) }), feed, log,
     game.crash ? h("div", { class: "crash", text: "Crash: " + game.crash }) : null);
+}
+
+// the picture is fetched with a changing query so the browser does not reuse the old one; it keeps its slot while loading
+const SCREENS = new Map(); // run id -> {img, tick}: the same element is reused, so the old picture stays until the new one loaded
+function screenImg(run) {
+  if (!run.live || !run.live.game || !run.live.game.phase) return null;
+  const tick = Math.floor(Date.now() / 5000);
+  let s = SCREENS.get(run.id);
+  if (!s) {
+    const img = h("img", { class: "screenshot", alt: "Game screen of the running sandbox" });
+    const none = h("div", { class: "empty small hidden", text: "No picture yet (the game is still starting)." });
+    img.addEventListener("error", () => { img.classList.add("hidden"); none.classList.remove("hidden"); });
+    img.addEventListener("load", () => { img.classList.remove("hidden"); none.classList.add("hidden"); });
+    s = { box: h("div", { class: "screenbox" }, img, none), img, tick: -1 };
+    SCREENS.set(run.id, s);
+  }
+  if (s.tick !== tick) {
+    s.tick = tick;
+    s.img.src = `/api/screen?run=${encodeURIComponent(run.id)}&t=${tick}`;
+  }
+  return s.box;
 }
 
 async function showLive() {
@@ -361,7 +648,7 @@ async function showLive() {
     try { d = await api("/api/live"); } catch (e) { if (state.me) toast(e.message, true); return; }
     if (state.tab !== "live") return;
     // Nothing new: leave the page alone (keeps text selection, open sections and scroll positions).
-    const sig = JSON.stringify([d.runs, d.queue, d.error]);
+    const sig = JSON.stringify([d.runs, d.queue, d.error, Math.floor(Date.now() / 5000)]);
     if (sig === state.liveSig && v.childElementCount) return;
     state.liveSig = sig;
     hideTip();
@@ -415,11 +702,14 @@ async function cancelJob(j) {
 }
 
 // ------------------------------------------------------------------------------------------ history
-function runTable(items, compact) {
+function runTable(items, compact, onSelect) {
   if (!items.length) return empty("No sandbox runs yet.");
   return h("table", { class: "table clickable" },
-    h("thead", {}, h("tr", {}, (compact ? ["When", "File", "Verdict"] : ["When", "File", "Verdict", "Requested by", "Took", ""]).map((t) => h("th", { text: t })))),
+    h("thead", {}, h("tr", {}, onSelect ? h("th", { title: "Pick two runs to compare", text: "⇄" }) : null,
+      (compact ? ["When", "File", "Verdict"] : ["When", "File", "Verdict", "Requested by", "Took", ""]).map((t) => h("th", { text: t })))),
     h("tbody", {}, items.map((r) => h("tr", { onclick: () => openReport(r.id), tabindex: 0, onkeydown: (e) => { if (e.key === "Enter") openReport(r.id); } },
+      onSelect ? h("td", { onclick: (e) => e.stopPropagation() }, h("input", { type: "checkbox", "aria-label": "Select for comparison", checked: state.compare.has(r.id),
+        onchange: (e) => { if (e.target.checked) state.compare.add(r.id); else state.compare.delete(r.id); onSelect(); } })) : null,
       h("td", { class: "nowrap", text: compact ? ago(r.started) : dateTime(r.started) }),
       h("td", { class: "file" }, h("div", { text: r.file }), r.mod_name && r.mod_name !== r.file ? h("div", { class: "muted", text: r.mod_name }) : null),
       h("td", {}, pill(r.verdict)),
@@ -444,20 +734,53 @@ function pager(st, total, limit, onChange) {
     h("button", { class: "ghost", type: "button", text: "Older ›", disabled: to >= total, onclick: () => { st.offset += limit; onChange(); } }));
 }
 
+const TECHS = [["", "All techniques"], ["session token", "session token theft"], ["Discord token", "Discord token theft"],
+  ["fake browser", "browser data theft"], ["fake wallet", "wallet theft"], ["clipper", "clipper"], ["DPAPI", "DPAPI"],
+  ["time bomb", "time bomb"], ["VM/sandbox", "VM/sandbox checks"], ["spreads", "spreading"], ["autostart", "autostart"],
+  ["crypto min", "crypto miner"], ["reflection", "hidden reflection"], ["downloaded", "downloaded code"], ["imitate", "camouflage"],
+  ["looked for", "searching for secrets"], ["WebSocket", "remote control"]];
+const toEpoch = (d, end) => d ? Math.floor(new Date(d + (end ? "T23:59:59" : "T00:00:00")).getTime() / 1000) : "";
+
 async function showHistory() {
   stopTimer();
   const v = $("#view");
   const box = h("div");
+  const cmpBar = h("div", { class: "cmpbar hidden" });
+  const updateCmp = () => {
+    const n = state.compare.size;
+    fill(cmpBar, h("span", { text: n === 2 ? "Two runs selected" : `${n} of 2 runs selected for comparison` }),
+      h("button", { class: "btn", type: "button", text: "Compare", disabled: n !== 2, onclick: () => { const [a, b] = [...state.compare]; compareRuns(a, b); } }),
+      h("button", { class: "ghost", type: "button", text: "Clear", onclick: () => { state.compare.clear(); updateCmp(); load(); } }));
+    cmpBar.classList.toggle("hidden", n === 0);
+  };
   const load = async () => {
     const st = state.history;
     const p = new URLSearchParams({ limit: 50, offset: st.offset, q: st.q, verdict: st.verdict });
+    if (st.host) p.set("host", st.host);
+    if (st.tech) p.set("tech", st.tech);
+    if (st.since) p.set("since", toEpoch(st.since));
+    if (st.until) p.set("until", toEpoch(st.until, true));
     try {
       const d = await api("/api/history?" + p);
-      fill(box, d.error ? h("div", { class: "banner inline", text: d.error }) : null, runTable(d.items || [], false), pager(st, d.total || 0, 50, load));
+      fill(box, d.error ? h("div", { class: "banner inline", text: d.error }) : null, runTable(d.items || [], false, updateCmp), pager(st, d.total || 0, 50, load));
     } catch (e) { toast(e.message, true); }
   };
+  const st = state.history;
+  const host = h("input", { type: "search", placeholder: "Contacted host (e.g. discord.com)", value: st.host || "", class: "host" });
+  const tech = h("select", { "aria-label": "Technique" }, TECHS.map(([v_, l]) => h("option", { value: v_, text: l, selected: (st.tech || "") === v_ })));
+  const since = h("input", { type: "date", value: st.since || "", "aria-label": "From" });
+  const until = h("input", { type: "date", value: st.until || "", "aria-label": "Until" });
+  let t;
+  host.addEventListener("input", () => { clearTimeout(t); t = setTimeout(() => { st.host = host.value.trim(); st.offset = 0; load(); }, 300); });
+  tech.addEventListener("change", () => { st.tech = tech.value; st.offset = 0; load(); });
+  since.addEventListener("change", () => { st.since = since.value; st.offset = 0; load(); });
+  until.addEventListener("change", () => { st.until = until.value; st.offset = 0; load(); });
   fill(v, h("div", { class: "section-head" }, h("h1", { text: "Sandbox history" })),
-    card(null, filters(state.history, ["malicious", "suspicious", "nothing", "failed"], load), box));
+    card(null, filters(state.history, ["malicious", "suspicious", "nothing", "failed"], load),
+      h("div", { class: "filters more" }, host, tech, h("span", { class: "muted", text: "from" }), since, h("span", { class: "muted", text: "to" }), until,
+        h("button", { class: "ghost", type: "button", text: "Reset", onclick: () => { Object.assign(st, { q: "", verdict: "", host: "", tech: "", since: "", until: "", offset: 0 }); showHistory(); } })),
+      cmpBar, box));
+  updateCmp();
   load();
 }
 
@@ -525,6 +848,102 @@ function list(title, items, render) {
   return h("section", { class: "rsec" }, h("h3", { text: `${title} (${items.length})` }), h("ul", { class: "rlist" }, items.slice(0, 100).map((i) => h("li", {}, render(i)))));
 }
 
+// ---- report extras: why-bar, export, compare
+function whyBar(r) {
+  const reasons = r.reasons || [];
+  const scored = reasons.filter((x) => x.points > 0);
+  if (!reasons.length) return null;
+  const total = scored.reduce((a, x) => a + x.points, 0) || 1;
+  const bar = h("div", { class: "whybar" }, scored.map((x) => {
+    const seg = h("span", { class: "whyseg " + x.level });
+    seg.style.width = (100 * x.points / total).toFixed(2) + "%";
+    return hoverable(seg, () => [x.level === "bad" ? "malicious finding (10 points)" : "suspicious finding (3 points)", x.text]);
+  }));
+  return h("section", { class: "rsec" }, h("div", { class: "vhead" }, h("h3", { text: "Why this verdict" }),
+    legend([["bad", "malicious finding · 10"], ["warn", "suspicious · 3"], ["s-none", "note · 0"]])),
+    scored.length ? bar : null,
+    h("ul", { class: "rlist why" }, reasons.map((x) => h("li", {}, h("span", { class: "lvl " + x.level }),
+      h("span", { text: x.text }), x.points ? h("span", { class: "muted small", text: ` +${x.points}` }) : null))));
+}
+
+function download(name, text, type) {
+  const url = URL.createObjectURL(new Blob([text], { type }));
+  const a = h("a", { href: url, download: name });
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 2000);
+}
+
+function iocs(item) {
+  const r = item.report || {};
+  const net = (r.http || []).filter((x) => x.host);
+  const uniq = (xs) => [...new Set(xs.filter(Boolean))];
+  const lines = [`# AntiRat sandbox IOCs`, `# file: ${item.file}`, `# verdict: ${r.verdict || item.verdict}`, `# scanned: ${dateTime(item.started)}`, "",
+    "[sha256]", item.sha256, "",
+    "[upload / exfiltration URLs]", ...uniq(net.filter((x) => ["webhook", "telegram", "paste", "upload"].includes(x.tag)).map((x) => `https://${x.host}${x.path || ""}`)), "",
+    "[hosts]", ...uniq(net.map((x) => x.host).concat((r.canariesSent || []).map((c) => c.host))), "",
+    "[dns]", ...uniq(r.dns || []), "",
+    "[ip addresses]", ...uniq(((r.network || {}).bareIps) || []), "",
+    "[raw tcp ports]", ...uniq((r.tcp || []).map((t) => String(t.port))), "",
+    "[programs]", ...uniq((r.execs || []).concat(r.processes || []).map((x) => x.cmd)), "",
+    "[written files]", ...uniq(r.drops || []), ""];
+  return lines.join("\n");
+}
+
+function setOf(list) { return new Set(list.filter(Boolean)); }
+function diffList(title, a, b) {
+  const A = setOf(a), B = setOf(b);
+  const all = [...new Set([...A, ...B])];
+  if (!all.length) return null;
+  return h("section", { class: "rsec" }, h("h3", { text: title }), h("ul", { class: "rlist diff" }, all.map((x) =>
+    h("li", { class: A.has(x) && B.has(x) ? "same" : B.has(x) ? "added" : "removed" },
+      h("span", { class: "dmark", text: A.has(x) && B.has(x) ? "=" : B.has(x) ? "+" : "−" }), h("span", { class: "mono", text: x })))));
+}
+
+async function compareRuns(idA, idB) {
+  let a, b;
+  try { [a, b] = await Promise.all([api("/api/report?id=" + encodeURIComponent(idA)), api("/api/report?id=" + encodeURIComponent(idB))]); }
+  catch (e) { toast(e.message, true); return; }
+  if (a.started > b.started) [a, b] = [b, a]; // older left, newer right
+  const ra = a.report || {}, rb = b.report || {};
+  const hostsOf = (r) => (r.http || []).map((x) => x.host).concat((r.canariesSent || []).map((c) => c.host));
+  const st = (r) => r.static || {};
+  fill($("#drawer-body"),
+    h("div", { class: "rhead" }, h("h2", { text: "Comparison" }), h("div", { class: "muted", text: "− only in the older run · + only in the newer run · = in both" })),
+    h("div", { class: "cmp" }, [a, b].map((x, i) => h("div", { class: "cmpcol" },
+      h("div", { class: "muted small", text: i ? "newer" : "older" }), pill((x.report || {}).verdict || x.verdict),
+      h("div", { class: "file", text: x.file }), h("div", { class: "muted small", text: dateTime(x.started) + " · engine " + ((x.report || {}).engine || x.engine || "?") }),
+      h("div", { class: "mono muted small", text: x.sha256.slice(0, 16) + "…" + (a.sha256 === b.sha256 && i ? " (same file)" : "") }),
+      h("button", { class: "ghost", type: "button", text: "Open report", onclick: () => openReport(x.id) })))),
+    diffList("Findings", (ra.reasons || []).map((x) => x.text), (rb.reasons || []).map((x) => x.text)),
+    diffList("Contacted hosts", hostsOf(ra), hostsOf(rb)),
+    diffList("Decoys sent", (ra.canariesSent || []).map((c) => c.what), (rb.canariesSent || []).map((c) => c.what)),
+    diffList("Sensitive files", (ra.files || []).map((f) => f.what).concat((ra.probes || []).map((p) => "looked for " + p.what)),
+      (rb.files || []).map((f) => f.what).concat((rb.probes || []).map((p) => "looked for " + p.what))),
+    diffList("Code capabilities", (ra.capabilities || []).map((c) => c.what), (rb.capabilities || []).map((c) => c.what)),
+    diffList("VM/sandbox checks", ((ra.antiAnalysis || {}).checks) || [], ((rb.antiAnalysis || {}).checks) || []),
+    diffList("Static findings", [...(st(ra).mimicry || []).map((m) => "imitates " + m.imitates + ": " + m.package), ...(st(ra).obfuscators || []), ...(st(ra).minerStrings || [])],
+      [...(st(rb).mimicry || []).map((m) => "imitates " + m.imitates + ": " + m.package), ...(st(rb).obfuscators || []), ...(st(rb).minerStrings || [])]));
+  $("#drawer").classList.remove("hidden");
+}
+
+async function compareWithPrevious(item) {
+  const name = (item.report || {}).modName || item.mod_name || item.file;
+  try {
+    const d = await api("/api/history?" + new URLSearchParams({ limit: 20, q: name }));
+    const other = (d.items || []).find((x) => x.id !== item.id && !x.cached_from);
+    if (!other) { toast("No other scan of this mod found"); return; }
+    compareRuns(other.id, item.id);
+  } catch (e) { toast(e.message, true); }
+}
+
+function searchHost(host) {
+  closeDrawer();
+  Object.assign(state.history, { offset: 0, q: "", verdict: "", host, tech: "", since: "", until: "" });
+  if (location.hash === "#history") showHistory(); else location.hash = "#history";
+}
+
 async function openReport(id) {
   let item;
   try { item = await api("/api/report?id=" + encodeURIComponent(id)); } catch (e) { toast(e.message, true); return; }
@@ -540,23 +959,29 @@ async function openReport(id) {
       h("button", { class: "ghost", type: "button", text: "Don't reuse cached result", onclick: async () => {
         try { const d = await api("/api/forget", { sha: item.sha256 }); toast(`${d.forgotten} cached result(s) cleared`); } catch (e) { toast(e.message, true); }
       } }),
-      h("button", { class: "ghost", type: "button", text: "Copy SHA-256", onclick: () => copy(item.sha256) })),
+      h("button", { class: "ghost", type: "button", text: "Copy SHA-256", onclick: () => copy(item.sha256) }),
+      h("button", { class: "ghost", type: "button", text: "Compare with previous", onclick: () => compareWithPrevious(item) }),
+      h("button", { class: "ghost", type: "button", text: "IOCs", title: "Download indicators (hosts, webhooks, hashes) as text", onclick: () => download(`antirat-iocs-${item.sha256.slice(0, 12)}.txt`, iocs(item), "text/plain") }),
+      h("button", { class: "ghost", type: "button", text: "JSON", title: "Download the full report", onclick: () => download(`antirat-report-${item.id}.json`, JSON.stringify(item, null, 2), "application/json") }),
+      h("button", { class: "ghost", type: "button", text: "Print / PDF", onclick: () => window.print() })),
     h("div", { class: "kv" },
       h("span", { text: "When" }), h("span", { text: dateTime(item.started) + (item.cached_from ? " · cached result of " + item.cached_from : "") }),
       h("span", { text: "Requested by" }), h("span", { text: who(item.requester) || "–" }),
       h("span", { text: "SHA-256" }), h("span", { class: "mono wrap", text: item.sha256 }),
       h("span", { text: "Minecraft" }), h("span", { text: (r.minecraft || item.minecraft || "–") + " · engine " + (r.engine || item.engine || "?") }),
-      h("span", { text: "Game" }), h("span", { text: [g.worldJoined ? (g.multiplayer ? `joined server ${g.multiplayer} at ${g.worldAt}s` : `world joined at ${g.worldAt}s`) : g.reachedTitle ? `title screen at ${g.titleAt ?? g.bootSeconds}s` : "did not reach the title screen",
+      h("span", { text: "Game" }), h("span", { text: [g.worldJoined ? (g.multiplayer ? `joined server ${g.multiplayer}` : "world joined") + (g.worldAt != null ? ` at ${g.worldAt}s` : "") : g.reachedTitle ? `title screen at ${g.titleAt ?? g.bootSeconds}s` : "did not reach the title screen",
         g.observedSeconds ? `observed ${g.observedSeconds}s` : "", g.backend || "", g.multiplayerError ? `multiplayer failed: ${g.multiplayerError}` : ""].filter(Boolean).join(" · ") }),
       h("span", { text: "Observer log" }), h("span", { class: obs.tampered ? "bad-text" : "", text: obs.signed ? (obs.intact ? `intact · ${obs.events} signed events` : "BROKEN: " + (obs.problems || []).join("; ")) : "unsigned" }),
       h("span", { text: "Session token" }), h("span", { text: tok.sent && tok.sent.length ? "SENT to " + tok.sent.map((s) => s.host).join(", ") : tok.read ? "read by " + (tok.readBy || []).join(", ") : "not touched" })),
     g.crash ? h("div", { class: "crash", text: g.crash + (g.crashDetails && g.crashDetails.length ? "\n" + g.crashDetails.join("\n") : "") }) : null,
     g.runner && (g.runner.log || []).length ? h("details", { class: "log", open: !g.started }, h("summary", { text: `Sandbox runner output (exit ${g.runner.exitCode ?? "?"}${g.runner.oom ? ", out of memory" : ""})` }),
       h("pre", { text: (g.runner.error ? g.runner.error + "\n" : "") + g.runner.log.join("\n") })) : null,
+    whyBar(r),
+    r.viz && !r.viz.error ? h("section", { class: "rsec" }, h("h3", { text: "Run at a glance" }), liveViz(r.viz)) : null,
     list("Timeline", r.timeline, (e) => [h("span", { class: "ev-t", text: e.t.toFixed(1) + "s" }), h("span", { class: "lvl " + e.level }), h("span", { text: e.text })]),
     list("Data sent out", (r.canariesSent || []).concat((tok.sent || []).map((s) => ({ what: "session token", host: s.host, path: s.path }))),
       (c) => [h("b", { text: c.what }), " → ", h("span", { class: "mono", text: c.host + (c.path || "") })]),
-    list("Network", r.http, (x) => [h("span", { class: "mono", text: `${x.method} ${x.host}${x.path || ""}` }), x.tag ? h("span", { class: "tag warn", text: x.tag }) : null, h("span", { class: "muted", text: ` ${x.bytes || 0} B` })]),
+    list("Network", r.http, (x) => [h("span", { class: "mono" }, `${x.method} `, h("button", { class: "linklike mono", type: "button", text: x.host, title: "All scans that contacted this host", onclick: () => searchHost(x.host) }), x.path || ""), x.tag ? h("span", { class: "tag warn", text: x.tag }) : null, h("span", { class: "muted", text: ` ${x.bytes || 0} B` })]),
     list("DNS lookups", r.dns, (x) => h("span", { class: "mono", text: x })),
     list("Sensitive files read", r.files, (f) => [h("b", { text: f.what }), " ", h("span", { class: "mono", text: f.path }), h("div", { class: "muted", text: f.by })]),
     list("Looked for", r.probes, (p) => [h("b", { text: p.what }), " ", h("span", { class: "mono", text: p.path }), h("span", { class: "muted", text: p.found ? " · found" : " · missing" }), h("div", { class: "muted", text: p.by })]),
@@ -602,6 +1027,23 @@ async function openReport(id) {
   $("#drawer").classList.remove("hidden");
 }
 
+// ------------------------------------------------------------------------------------------ notifications
+function notifyEnabled() { try { return localStorage.getItem("antirat-notify") === "1"; } catch (e) { return false; } }
+function setNotify(on) { try { localStorage.setItem("antirat-notify", on ? "1" : "0"); } catch (e) { /* storage blocked */ } }
+let notifySeen = null;
+async function notifyPoll() {
+  if (!notifyEnabled() || !("Notification" in window) || Notification.permission !== "granted" || !state.me) return;
+  let d;
+  try { d = await api("/api/history?" + new URLSearchParams({ limit: 10, verdict: "malicious" })); } catch (e) { return; }
+  const items = (d.items || []).filter((x) => !x.cached_from);
+  if (notifySeen === null) { notifySeen = Math.max(0, ...items.map((x) => x.started || 0)); return; } // no alarm for old runs
+  for (const x of items.filter((i) => (i.started || 0) > notifySeen).reverse()) {
+    const n = new Notification("AntiRat: malicious mod found", { body: `${x.file}\n${(x.summary || "").slice(0, 140)}`, tag: "antirat-" + x.id });
+    n.onclick = () => { window.focus(); openReport(x.id); n.close(); };
+  }
+  notifySeen = Math.max(notifySeen, ...items.map((x) => x.started || 0));
+}
+
 // ------------------------------------------------------------------------------------------ start
 async function boot() {
   $("#drawer-close").addEventListener("click", closeDrawer);
@@ -615,6 +1057,8 @@ async function boot() {
     state.me = await api("/api/me");
   } catch (e) { signedOut(); return; }
   $("#me-name").textContent = state.me.name;
+  notifyPoll();
+  setInterval(notifyPoll, 30000);
   $("#logout").classList.remove("hidden");
   $("#nav").classList.remove("hidden");
   if (state.me.insecure) {

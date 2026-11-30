@@ -19,6 +19,7 @@ import threading
 import time
 import uuid
 import zipfile
+import zlib
 from pathlib import Path
 
 import decoys  # next to this file (/opt/sb)
@@ -297,6 +298,72 @@ def diff_jars(before: dict[str, list], after: dict[str, list]) -> dict[str, list
     removed = [p for p in before if p not in after]
     return {"changed": unique(changed, after)[:50], "added": unique(added, after)[:50],
             "removed": unique(removed, before)[:50]}
+
+
+FB_DIR = Path("/tmp/xfb")
+
+
+def xwd_to_png(data: bytes, max_width: int = 640) -> bytes | None:
+    """Xvfb's framebuffer file (XWD, 24/32 bpp TrueColor) -> a small PNG of the non-black area (the game window
+    on the otherwise empty full-HD screen), pure Python."""
+    import struct
+    if len(data) < 100:
+        return None
+    h = struct.unpack(">25I", data[:100])
+    header, width, height, order, bpp, bpl, ncolors = h[0], h[4], h[5], h[7], h[11], h[12], h[19]
+    rmask, gmask, bmask = h[14], h[15], h[16]
+    if bpp not in (24, 32) or not width or not height:
+        return None
+    off = header + ncolors * 12
+    bpx = bpp // 8
+    if len(data) < off + bpl * height:
+        return None
+    end = "little" if order == 0 else "big"
+    mask = rmask | gmask | bmask
+
+    def px(x: int, y: int) -> int:
+        i = off + y * bpl + x * bpx
+        return int.from_bytes(data[i:i + bpx], end)
+    # 1) coarse scan for the bounding box of everything that is not black
+    x0, y0, x1, y1 = width, height, -1, -1
+    for y in range(0, height, 8):
+        for x in range(0, width, 8):
+            if px(x, y) & mask:
+                x0, y0, x1, y1 = min(x0, x), min(y0, y), max(x1, x), max(y1, y)
+    if x1 < 0:
+        x0, y0, x1, y1 = 0, 0, width - 1, height - 1  # all black: show the whole screen
+    x0, y0 = max(0, x0 - 8), max(0, y0 - 8)
+    x1, y1 = min(width - 1, x1 + 8), min(height - 1, y1 + 8)
+    step = max(1, -(-(x1 - x0 + 1) // max_width))
+    shift = lambda m: (m & -m).bit_length() - 1 if m else 0
+    rs, gs, bs = shift(rmask), shift(gmask), shift(bmask)
+    rows = []
+    for y in range(y0, y1 + 1, step):
+        line = bytearray(b"\x00")  # PNG filter type 0
+        for x in range(x0, x1 + 1, step):
+            v = px(x, y)
+            line += bytes(((v & rmask) >> rs, (v & gmask) >> gs, (v & bmask) >> bs))
+        rows.append(bytes(line))
+    w = len(rows[0]) // 3
+
+    def chunk(kind: bytes, body: bytes) -> bytes:
+        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body) & 0xFFFFFFFF)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, len(rows), 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(b"".join(rows), 6)) + chunk(b"IEND", b""))
+
+
+def screen_loop(stop: threading.Event) -> None:
+    """A small picture of the virtual screen every 5 s for the dashboard's live view."""
+    src = FB_DIR / "Xvfb_screen0"
+    while not stop.wait(5):
+        try:
+            png = xwd_to_png(src.read_bytes())
+            if png:
+                tmp = OUT / "screen.png.tmp"
+                tmp.write_bytes(png)
+                os.replace(tmp, OUT / "screen.png")
+        except (OSError, ValueError):
+            pass
 
 
 def mirror_game_dir(env: dict[str, str]) -> int:
@@ -592,7 +659,9 @@ def main() -> int:
             xvfb.kill()
             xvfb.wait()
         xlog = (OUT / f"xvfb{i}.log").open("wb")
-        xvfb = subprocess.Popen(["Xvfb", ":99", *screen, "-nolisten", "tcp", "+extension", "GLX", "+render", "-noreset"],
+        FB_DIR.mkdir(exist_ok=True)
+        xvfb = subprocess.Popen(["Xvfb", ":99", *screen, "-nolisten", "tcp", "+extension", "GLX", "+render", "-noreset",
+                                 "-fbdir", str(FB_DIR)],
                                 stdout=xlog, stderr=subprocess.STDOUT)
         time.sleep(1.5)
         try:
@@ -659,6 +728,8 @@ def main() -> int:
     save_status()
     reader = threading.Thread(target=pump, args=(proc, t0), daemon=True)
     reader.start()
+    screen_stop = threading.Event()
+    threading.Thread(target=screen_loop, args=(screen_stop,), daemon=True, name="screen").start()
     # Observation time starts when the game is ready (world joined, or title screen if the world does not load);
     # booting with software rendering takes a while and must not eat the time the mod gets.
     stopped = False
@@ -676,6 +747,7 @@ def main() -> int:
             break
         time.sleep(0.5)
     player_stop.set()
+    screen_stop.set()
     if stopped:
         status["phase"] = "stopping"
         save_status()

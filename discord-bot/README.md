@@ -249,6 +249,20 @@ the bot's queue (with cancel), the **sandbox history** with full reports (timeli
 "run again", "don't reuse the cached result"), the **scan history** of all static scans, and an **audit log** with
 the active sessions.
 
+What it shows:
+
+* **Live runs**: a picture of the game screen every 5 s; stat tiles; network traffic per 5 s (game / other /
+  flagged services); contacted hosts; the decoy board (untouched / searched / read / **sent → host**); a data-flow
+  diagram decoy → mod → host; the mod's threads with CPU curves and the programs it started; the touched files of
+  the fake Windows PC as a tree; activity lanes (network, files, programs, VM checks, code, alarms).
+* **Reports**: the same charts for finished runs, "why this verdict" (every finding with its weight), export as
+  JSON, IOC list (hosts, webhooks, IPs, hashes, programs, files) or print/PDF, and a comparison of two runs
+  ("compare with previous", or tick two runs in the history).
+* **Overview**: runs per day by verdict, share of inconclusive runs and boot time over 30 days, top hosts, webhooks,
+  techniques and files (click to filter the history), the last test-suite result, the host's CPU/memory/disk,
+  images and queue; browser notifications when a run finds a rat (while a dashboard tab is open).
+* **History filters**: text, verdict, contacted host, technique and date range. Works on phones too.
+
 ```
 DASHBOARD_ENABLED=true
 DASHBOARD_ADMINS=123456789012345678        # your Discord user ID (empty = bot owner)
@@ -277,7 +291,9 @@ antiratbot/             bot code (cogs = commands, layout.py = server design, em
 assets/emojis/          custom emojis (pixel art, same style as the mod icon)
 antiratbot/dashboard/   admin dashboard (aiohttp server + static page)
 sandbox/orchestrator.py one sandbox run (Docker) and the analysis, also usable as CLI
-sandbox/service.py      parallel runs, result cache, history database, live view
+sandbox/service.py      parallel runs, result cache, history database, live view, dashboard statistics
+sandbox/staticscan.py   static camouflage scan of a jar (no execution)
+sandbox/testsuite.py    runs the harmless test rats through the worker (sandbox/test-rats)
 sandbox/worker.py       HTTP service on the host for the bot inside Pelican
 sandbox/runner/selftest observer self-test, run while the image is built
 tests/                  python -m unittest discover -s tests

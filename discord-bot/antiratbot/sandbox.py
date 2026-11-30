@@ -231,6 +231,17 @@ class SandboxManager:
                 data = {"error": f"HTTP {r.status}"}
             return r.status, data if isinstance(data, dict) else {"data": data}
 
+    async def _call_raw(self, path: str, params: dict[str, Any], timeout: float = 15) -> tuple[int, bytes]:
+        """Signed GET that returns raw bytes (the game screen picture)."""
+        import aiohttp
+        from yarl import URL
+        session = self.bot.http_session
+        assert session is not None
+        target = path + "?" + urlencode({k: v for k, v in params.items() if v is not None})
+        url = URL(self.bot.cfg.sandbox_url + target, encoded=True)
+        async with session.get(url, headers=self._headers("GET", target, b""), timeout=aiohttp.ClientTimeout(total=timeout)) as r:
+            return r.status, await r.read() if r.status == 200 else b""
+
     async def _local_service(self):
         if self.service is None:
             from sandbox.service import SandboxService  # ../sandbox, next to bot.py
@@ -433,13 +444,32 @@ class SandboxManager:
         data["queue"] = self.queue_view()
         return data
 
-    async def history_list(self, limit: int, offset: int, q: str, verdict: str) -> dict[str, Any]:
+    async def history_list(self, limit: int, offset: int, q: str, verdict: str, host: str = "", tech: str = "",
+                           since: int = 0, until: int = 0) -> dict[str, Any]:
         if self.remote:
             status, data = await self._call("GET", "/history", {"limit": limit, "offset": offset, "q": q or None,
-                                                                "verdict": verdict or None})
+                                                                "verdict": verdict or None, "host": host or None,
+                                                                "tech": tech or None, "since": since or None,
+                                                                "until": until or None})
             return data
         svc = await self._local_service()
-        return await asyncio.to_thread(svc.history.list, limit, offset, q, verdict)
+        return await asyncio.to_thread(svc.history.list, limit, offset, q, verdict, host, tech, since, until)
+
+    async def screen(self, run_id: str) -> bytes | None:
+        if self.remote:
+            status, data = await self._call_raw("/screen", {"run": run_id})
+            return data if status == 200 and data.startswith(b"\x89PNG") else None
+        svc = await self._local_service()
+        return await asyncio.to_thread(svc.screen, run_id)
+
+    async def stats(self) -> dict[str, Any]:
+        if self.remote:
+            status, data = await self._call("GET", "/stats", timeout=20)
+            if status != 200:
+                raise RuntimeError(data.get("error") or f"HTTP {status}")
+            return data
+        svc = await self._local_service()
+        return await asyncio.to_thread(svc.dashboard, 30)
 
     async def report(self, run_id: str) -> dict[str, Any] | None:
         if self.remote:

@@ -400,6 +400,7 @@ def run_sandbox(jar: Path, *, runtime: str = "runsc", seconds: int = 120, extra_
         canaries = make_canaries()
         (work / "canaries.json").write_text(json.dumps(canaries))
         aes_key = secrets.token_bytes(32)  # the decoy "Local State" key (Chrome/Discord AES-GCM), see runner/decoys.py
+        (work / "aeskey").write_text(aes_key.hex())  # for the live bait status (host side only)
         ident = make_identity()
         (work / "identity.json").write_text(json.dumps(ident))
         # Key for the observer's HMAC chain: read and deleted by the agent before any mod code runs.
@@ -1158,8 +1159,16 @@ def build_report(jar: Path, work: Path, canaries: dict[str, str], seconds: int, 
         summary = (f"No token theft, data upload, hidden program or suspicious connection was observed while the game "
                    f"was running {where} (time bombs skipped, Windows profile emulated). Rats can still wait for a "
                    f"specific server or player - this is not a guarantee.")
+    try:
+        viz = live_viz(work, start_epoch, status, canaries, aes_key)
+    except Exception as ex:  # charts are a bonus - never lose the report over them
+        viz = {"error": str(ex)[:200]}
+    reasons = ([{"text": r, "level": "bad", "points": 10} for r in reasons_bad]
+               + [{"text": r, "level": "warn", "points": 3} for r in reasons_sus]
+               + [{"text": n, "level": "info", "points": 0} for n in notes])
     return {
         "file": jar.name, "modName": status.get("modName") or jar.name, "verdict": verdict, "summary": summary,
+        "reasons": reasons[:40], "viz": viz,
         "seconds": int(took),
         "token": {"read": bool(token_reads), "readBy": sorted(set(token_reads)), "sent": token_sent},
         "canariesSent": canaries_sent, "http": http[:200], "dns": dns[:200], "tcp": tcp[:50],
@@ -1225,7 +1234,7 @@ def live_view(work: Path) -> dict[str, Any]:
         t = e.get("type")
         if t == "start":
             start_epoch = (e.get("epoch") or 0) / 1000
-        if t in ("hb", "start", "end", "hook"):
+        if t in ("hb", "start", "end", "hook", "tload"):
             continue
         if t == "file" and not any(rx.search(str(e.get("path", ""))) for _, rx in SENSITIVE) and e.get("op") != "write":
             continue
@@ -1268,7 +1277,15 @@ def live_view(work: Path) -> dict[str, Any]:
             continue
         feed.append({"t": _rel(None, start_epoch, e.get("t")), "src": "net", "kind": t, "text": text[:240], "by": ""})
     feed.sort(key=lambda x: (x["t"] is None, x["t"] or 0))
-    viz = live_viz(work, start_epoch, status)
+    try:
+        canaries = json.loads((work / "canaries.json").read_text())
+    except (OSError, ValueError):
+        canaries = None
+    try:
+        aes = bytes.fromhex((work / "aeskey").read_text().strip())
+    except (OSError, ValueError):
+        aes = None
+    viz = live_viz(work, start_epoch, status, canaries, aes)
     log_tail = [_LOG_SECRETS.sub(lambda m: (m.group(1) or "") + "•••", l)[:300] for l in _tail_lines(work / "out" / "game.log", 24 * 1024)[-40:]]
     elapsed = round(time.time() - status["startedAt"], 1) if status.get("startedAt") else None
     return {"game": {k: status.get(k) for k in ("phase", "titleAt", "worldAt", "worldJoined", "world", "bootSeconds",
@@ -1286,12 +1303,108 @@ def _host_category(host: str, tag: str, kind: str) -> str:
     return "game" if GAME_HOSTS.search(host or "") else "other"
 
 
-def live_viz(work: Path, start_epoch: float | None, status: dict[str, Any]) -> dict[str, Any]:
-    """Aggregates for the dashboard charts: traffic per 5 s, contacted hosts, activity lanes. Metadata only."""
+# which decoy a file category belongs to (for the bait status board)
+BAIT_FILES = {"session token": [], "Discord token": ["Discord token store"],
+              "browser password": ["browser passwords", "browser key"],
+              "launcher refresh token": ["Minecraft launcher accounts"], "wallet seed": ["seed phrase file", "crypto wallet"],
+              "browser cookie": ["browser cookies"], "credit card": ["browser autofill / cards"],
+              "wallet private key": ["wallet extension", "crypto wallet"], "seed phrase picture": ["pictures / screenshots"],
+              "Steam login": ["Steam login"]}
+_SENT_CACHE: dict[str, tuple[int, dict[str, list]]] = {}
+
+
+def _baits_sent(work: Path, sink: list[dict[str, Any]], canaries: dict[str, str], aes_key: bytes | None) -> dict[str, list]:
+    """bait name -> hosts it was sent to (cached per sinkhole log size: the live view polls every 2 s)."""
+    path = work / "log" / "sinkhole.jsonl"
+    try:
+        size = path.stat().st_size
+    except OSError:
+        size = 0
+    hit = _SENT_CACHE.get(str(work))
+    if hit and hit[0] == size:
+        return hit[1]
+    sent: dict[str, list] = {}
+    for e in sink:
+        if e.get("type") not in ("http", "tcp"):
+            continue
+        host = str(e.get("host") or f"port {e.get('port')}")
+        try:
+            body = base64.b64decode(e.get("body") or "")
+        except Exception:
+            body = b""
+        blob = _payloads(body + b"\n" + json.dumps(e.get("headers", {})).encode() + b"\n" + str(e.get("path", "")).encode())
+        blob += _decrypt_v10(blob, aes_key, canaries)
+        game = bool(GAME_HOSTS.search(host))
+        for what, secret in canaries.items():
+            if (what != "session token" or not game) and _contains(blob, secret) and host not in sent.get(what, []):
+                sent.setdefault(what, []).append(host)
+    if len(_SENT_CACHE) > 32:
+        _SENT_CACHE.clear()
+    _SENT_CACHE[str(work)] = (size, sent)
+    return sent
+
+
+def _winish(path: str) -> str:
+    if "/sb/game/C:" not in path:
+        return path
+    rest = path.split("/sb/game/C:", 1)[1].replace("/", "\\")
+    return "C:" + (rest if rest.startswith("\\") else "\\" + rest)
+
+
+def _file_tree(entries: list[tuple[str, str, str]], limit: int = 400) -> list[dict[str, Any]]:
+    """[(path, level, op)] -> nested folders, each with hits and the worst level below it."""
+    rank = {"info": 0, "warn": 1, "bad": 2}
+    root: dict[str, Any] = {"children": {}}
+    count = 0
+    for path, lvl, op in entries:
+        parts = [x for x in re.split(r"[\\/]+", path) if x][:14]
+        node = root
+        for i, part in enumerate(parts):
+            ch = node["children"].get(part)
+            if ch is None:
+                if count >= limit:
+                    break
+                ch = node["children"][part] = {"name": part, "children": {}, "hits": 0, "lvl": "info", "ops": []}
+                count += 1
+            ch["hits"] += 1
+            if rank[lvl] > rank[ch["lvl"]]:
+                ch["lvl"] = lvl
+            if i == len(parts) - 1 and op not in ch["ops"]:
+                ch["ops"].append(op)
+            node = ch
+
+    def out(node: dict[str, Any]) -> list[dict[str, Any]]:
+        res = []
+        for ch in sorted(node["children"].values(), key=lambda c: (-rank[c["lvl"]], c["name"].lower())):
+            kids = out(ch)
+            # fold single-child chains (C:\Users\Lea\AppData) into one row
+            while len(kids) == 1 and not ch["ops"]:
+                k = kids[0]
+                ch = {**k, "name": ch["name"] + "\\" + k["name"]}
+                kids = k["kids"]
+            res.append({"name": ch["name"], "hits": ch["hits"], "lvl": ch["lvl"], "ops": ch["ops"], "kids": kids})
+        return res
+    return out(root)
+
+
+def live_viz(work: Path, start_epoch: float | None, status: dict[str, Any], canaries: dict[str, str] | None = None,
+             aes_key: bytes | None = None) -> dict[str, Any]:
+    """Aggregates for the dashboard charts: traffic per 5 s, contacted hosts, activity lanes, threads with CPU
+    curves, touched files as a tree, bait status. Metadata only - never request bodies or decoy values."""
     traffic: dict[int, dict[str, int]] = {}
     hosts: dict[str, dict[str, Any]] = {}
     stats = {"requests": 0, "hosts": 0, "bytesOut": 0, "dns": 0, "tcp": 0, "tls": 0, "alerts": 0, "flagged": 0}
     lanes: dict[str, list] = {k: [] for k in LIVE_LANES}
+    threads: dict[str, dict[str, Any]] = {}
+    programs: list[dict[str, Any]] = []
+    files: list[tuple[str, str, str]] = []
+    bait_state: dict[str, str] = {}
+    rank = {"untouched": 0, "looked": 1, "read": 2, "sent": 3}
+
+    def bait(what: str, state: str) -> None:
+        for name, cats in BAIT_FILES.items():
+            if what in cats and rank[state] > rank[bait_state.get(name, "untouched")]:
+                bait_state[name] = state
 
     def tick(lane: str, t: float | None, lvl: str, text: str) -> None:
         if t is not None and t >= 0:
@@ -1299,7 +1412,8 @@ def live_viz(work: Path, start_epoch: float | None, status: dict[str, Any]) -> d
             if lvl == "bad":
                 stats["alerts"] += 1
 
-    for e in _read_jsonl(work / "log" / "sinkhole.jsonl", 4 * 1024 * 1024):
+    sink = _read_jsonl(work / "log" / "sinkhole.jsonl", 4 * 1024 * 1024)
+    for e in sink:
         kind = e.get("type")
         t = _rel(None, start_epoch, e.get("t"))
         if kind == "dns":
@@ -1342,14 +1456,21 @@ def live_viz(work: Path, start_epoch: float | None, status: dict[str, Any]) -> d
             if kind == "file" and e.get("op") == "write":
                 if PERSIST.search(path) or EXE_DROP.search(path):
                     tick("Files", t, "bad", f"wrote {path}")
+                    files.append((_winish(path), "bad", "write"))
                 elif not NOISE_WRITES.search(path):
                     tick("Files", t, "info", f"wrote {path}")
+                    files.append((_winish(path), "info", "write"))
             elif what and by:
                 tick("Files", t, "warn", f"{'read' if kind == 'file' else 'looked for'} {what}: {path}")
+                files.append((_winish(path), "bad" if kind == "file" else "warn", "read" if kind == "file" else
+                              ("found" if e.get("found") else "missing")))
+                bait(what, "read" if kind == "file" else "looked")
         elif kind in ("process", "exec") and by:
             cmd = str(e.get("cmd", ""))
             if not SYSTEM_INFO.match(cmd.strip()):
-                tick("Programs", t, "bad" if SHELLS.search(cmd) or PERSIST_CMD.search(cmd) else "warn", f"{'started' if kind == 'process' else 'tried to run'} {cmd[:100]}")
+                lvl = "bad" if SHELLS.search(cmd) or PERSIST_CMD.search(cmd) else "warn"
+                tick("Programs", t, lvl, f"{'started' if kind == 'process' else 'tried to run'} {cmd[:100]}")
+                programs.append({"cmd": cmd[:160], "t": t, "lvl": lvl, "ran": kind == "process", "by": _short_by(by)})
         elif kind == "check" and by:
             what = str(e.get("what"))
             tick("Checks", t, "warn" if CHECK_WEIGHTS.get(what, 0) >= 2 else "info", f"checked {what}")
@@ -1362,6 +1483,14 @@ def live_viz(work: Path, start_epoch: float | None, status: dict[str, Any]) -> d
         elif kind == "thread" and by:
             name = str(e.get("name", ""))
             tick("Code", t, "warn" if THREAD_MIMIC.match(name) else "info", f"started thread {name!r}")
+            th = threads.setdefault(name, {"name": name, "by": _short_by(by), "t": t, "mimic": bool(THREAD_MIMIC.match(name)),
+                                           "load": [], "busy": 0})
+            th["t"] = th["t"] if th["t"] is not None else t
+        elif kind == "tload" and by:
+            th = threads.setdefault(str(e.get("thread")), {"name": str(e.get("thread")), "by": _short_by(by), "t": t,
+                                                         "mimic": bool(THREAD_MIMIC.match(str(e.get("thread")))), "load": [], "busy": 0})
+            if len(th["load"]) < 120:
+                th["load"].append([t, int(e.get("load") or 0)])
         elif kind in ("loader", "capability", "native"):
             text = {"loader": f"own class loader {e.get('loader')}", "capability": f"contains {e.get('what')} code",
                     "native": f"loaded native library {e.get('lib')}"}[kind]
@@ -1372,14 +1501,28 @@ def live_viz(work: Path, start_epoch: float | None, status: dict[str, Any]) -> d
             tick("Code", t, "warn", f"wanted to wait {int(e['ms']) // 1000}s (skipped)")
         elif kind == "token":
             tick("Alerts", t, "warn", "asked for the session token")
+            if rank["read"] > rank[bait_state.get("session token", "untouched")]:
+                bait_state["session token"] = "read"
         elif kind == "dpapi":
             tick("Alerts", t, "warn" if e.get("direct") else "bad", "DPAPI decryption" + (" code" if e.get("direct") else ""))
         elif kind == "clipboard" and e.get("op") == "write":
             text = str(e.get("text", "")).strip()
             tick("Alerts", t, "bad" if CRYPTO_ADDR.fullmatch(text) else "warn", f"clipboard set to {text[:40]}")
         elif kind == "cpu":
+            if str(e.get("thread")) in threads:
+                threads[str(e.get("thread"))]["busy"] = max(threads[str(e.get("thread"))]["busy"], int(e.get("seconds") or 0))
             tick("Alerts", t, "bad" if int(e.get("seconds") or 0) >= MINER_CPU_SECONDS else "warn",
                  f"thread {e.get('thread')!r} busy {e.get('seconds')}s")
+    if canaries:
+        for what, to in _baits_sent(work, sink, canaries, aes_key).items():
+            bait_state[what] = "sent"
+            for host in to:
+                if host in hosts:
+                    hosts[host].setdefault("got", [])
+                    if what not in hosts[host]["got"]:
+                        hosts[host]["got"].append(what)
+    sent_to = {w: [h["host"] for h in hosts.values() if w in h.get("got", [])] for w in (canaries or {})}
+    baits = [{"name": n, "state": bait_state.get(n, "untouched"), "to": sent_to.get(n, [])[:5]} for n in BAIT_FILES]
     stats["hosts"] = len([h for h in hosts.values() if h["cat"] != "game"])
     stats["events"] = sum(len(v) for v in lanes.values())
     last = max([b * LIVE_BUCKET + LIVE_BUCKET for b in traffic] + [x["t"] for v in lanes.values() for x in v] + [0])
@@ -1389,7 +1532,9 @@ def live_viz(work: Path, start_epoch: float | None, status: dict[str, Any]) -> d
             "traffic": [{"t": k * LIVE_BUCKET, **v} for k, v in sorted(traffic.items())][-200:],
             "hosts": sorted(hosts.values(), key=lambda h: (h["cat"] != "flagged", -h["req"]))[:12],
             "stats": stats, "marks": {"title": status.get("titleAt"), "world": status.get("worldAt")},
-            "lanes": [{"lane": k, "ticks": v[-100:]} for k, v in lanes.items()]}
+            "lanes": [{"lane": k, "ticks": v[-100:]} for k, v in lanes.items()],
+            "threads": sorted(threads.values(), key=lambda x: (-x["busy"], -max([l for _, l in x["load"]] or [0])))[:20],
+            "programs": programs[:20], "files": _file_tree(files), "baits": baits}
 
 
 def main(argv: list[str]) -> int:

@@ -33,8 +33,15 @@ class FakeSandbox:
     async def live(self):
         return {"runs": [], "parallel": 2, "queue": self.queue_view()}
 
-    async def history_list(self, limit, offset, q, verdict):
+    async def history_list(self, limit, offset, q, verdict, host="", tech="", since=0, until=0):
+        self.last_filter = (q, verdict, host, tech, since, until)
         return {"total": 1, "items": [{"id": "r1", "file": "<img src=x onerror=alert(1)>.jar", "verdict": "nothing"}]}
+
+    async def screen(self, run_id):
+        return b"\x89PNG\r\n\x1a\nfake" if run_id == "r1" else None
+
+    async def stats(self):
+        return {"days": [], "top": {}, "testsuite": None, "health": {"cpus": 2}}
 
     async def report(self, run_id):
         return {"id": run_id, "report": {"verdict": "nothing"}} if run_id == "r1" else None
@@ -172,6 +179,13 @@ class DashboardTest(unittest.IsolatedAsyncioTestCase):
         r = await self.client.post("/api/forget", json={"sha": "a" * 64}, headers=h)
         self.assertEqual(r.status, 200)
         self.assertEqual((await self.client.get("/api/report?id=nope")).status, 404)
+        r = await self.client.get("/api/screen?run=r1")
+        self.assertEqual((r.status, r.content_type), (200, "image/png"))
+        self.assertIn("default-src 'none'", r.headers["Content-Security-Policy"])
+        self.assertEqual((await self.client.get("/api/screen?run=nope")).status, 404)
+        self.assertEqual((await (await self.client.get("/api/stats")).json())["health"]["cpus"], 2)
+        await self.client.get("/api/history?host=discord.com&tech=clipper&since=100&until=200&q=x")
+        self.assertEqual(self.bot.sandbox.last_filter, ("x", "", "discord.com", "clipper", 100, 200))
         audit = await (await self.client.get("/api/audit")).json()
         actions = [e["action"] for e in audit["entries"]]
         self.assertIn("signed in", actions)

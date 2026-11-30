@@ -167,7 +167,8 @@ class Dashboard:
                ("GET", "/api/history", self.api_history), ("GET", "/api/report", self.api_report),
                ("GET", "/api/scans", self.api_scans), ("GET", "/api/audit", self.api_audit),
                ("POST", "/api/sessions/revoke", self.api_revoke), ("POST", "/api/rerun", self.api_rerun),
-               ("POST", "/api/queue/cancel", self.api_cancel), ("POST", "/api/forget", self.api_forget)]
+               ("POST", "/api/queue/cancel", self.api_cancel), ("POST", "/api/forget", self.api_forget),
+               ("GET", "/api/screen", self.api_screen), ("GET", "/api/stats", self.api_stats)]
         for method, path, handler in api:
             app.router.add_route(method, path, handler)
         return app
@@ -353,10 +354,38 @@ class Dashboard:
     async def api_history(self, request: web.Request) -> web.Response:
         if not self.bot.cfg.sandbox_enabled:
             return web.json_response({"total": 0, "items": []})
+
+        def num(k: str) -> int:
+            try:
+                return max(0, int(request.query.get(k, 0)))
+            except ValueError:
+                return 0
         try:
-            return web.json_response(await self.bot.sandbox.history_list(*self._paging(request)))
+            return web.json_response(await self.bot.sandbox.history_list(
+                *self._paging(request), request.query.get("host", "")[:120], request.query.get("tech", "")[:60],
+                num("since"), num("until")))
         except Exception as ex:
             return web.json_response({"total": 0, "items": [], "error": str(ex)[:200]})
+
+    async def api_screen(self, request: web.Request) -> web.Response:
+        """Latest picture of a running game (PNG from the sandbox worker)."""
+        if not self.bot.cfg.sandbox_enabled:
+            return web.Response(status=404)
+        try:
+            png = await self.bot.sandbox.screen(request.query.get("run", "")[:32])
+        except Exception:
+            png = None
+        if not png:
+            return web.Response(status=404)
+        return web.Response(body=png, content_type="image/png", headers={"Cache-Control": "no-store"})
+
+    async def api_stats(self, request: web.Request) -> web.Response:
+        if not self.bot.cfg.sandbox_enabled:
+            return web.json_response({"disabled": True})
+        try:
+            return web.json_response(await self.bot.sandbox.stats())
+        except Exception as ex:
+            return web.json_response({"error": str(ex)[:200]})
 
     async def api_report(self, request: web.Request) -> web.Response:
         run_id = request.query.get("id", "")[:32]

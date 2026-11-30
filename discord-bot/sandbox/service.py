@@ -15,6 +15,7 @@ import json
 import logging
 import os
 import re
+import shutil
 import sqlite3
 import threading
 import time
@@ -90,8 +91,21 @@ class History:
             row = self.db.execute("SELECT * FROM runs WHERE id=?", (run_id,)).fetchone()
         return self._row(row, full=True) if row else None
 
-    def list(self, limit: int = 50, offset: int = 0, q: str = "", verdict: str = "") -> dict[str, Any]:
+    def list(self, limit: int = 50, offset: int = 0, q: str = "", verdict: str = "", host: str = "", tech: str = "",
+             since: float = 0, until: float = 0) -> dict[str, Any]:
         where, args = [], []
+        if host:  # any report that mentions the host (network, DNS, theft targets)
+            where.append("report LIKE ?")
+            args.append(f'%"{host.replace("%", "").replace(chr(34), "")}%')
+        if tech:
+            where.append("summary LIKE ?")
+            args.append(f"%{tech.replace('%', '')}%")
+        if since:
+            where.append("started>=?")
+            args.append(since)
+        if until:
+            where.append("started<=?")
+            args.append(until)
         if q:
             where.append("(file LIKE ? OR mod_name LIKE ? OR sha256 LIKE ? OR requester LIKE ?)")
             like = f"%{q}%"
@@ -114,6 +128,11 @@ class History:
             avg = self.db.execute("SELECT AVG(seconds) FROM runs WHERE cached_from IS NULL AND verdict!='failed'").fetchone()[0]
         return {"verdicts": {r[0]: r[1] for r in rows}, "cachedHits": cached, "last24h": day,
                 "avgSeconds": round(avg or 0)}
+
+    def recent(self, days: int = 30, limit: int = 3000) -> list[sqlite3.Row]:
+        with self.lock:
+            return self.db.execute("SELECT * FROM runs WHERE started>=? ORDER BY started DESC LIMIT ?",
+                                   (time.time() - days * 86400, limit)).fetchall()
 
     @staticmethod
     def _row(r: sqlite3.Row, full: bool = False) -> dict[str, Any]:
@@ -280,3 +299,140 @@ class SandboxService:
         s = self.history.stats()
         s["storedJars"] = len(list(self.jars.glob("*.jar")))
         return s
+
+    def screen(self, run_id: str) -> bytes | None:
+        """Latest picture of a running game's screen (written by the runner every 5 s)."""
+        with self.lock:
+            info = self.live_runs.get(run_id)
+            work = info.get("work") if info else None
+        if not work:
+            return None
+        path = Path(work) / "out" / "screen.png"
+        try:
+            if path.stat().st_size > 4 * 1024 * 1024:
+                return None
+            data = path.read_bytes()
+            return data if data.startswith(b"\x89PNG") else None
+        except OSError:
+            return None
+
+    def dashboard(self, days: int = 30) -> dict[str, Any]:
+        """Trends, top lists, the last test-suite run and host health for the dashboard overview."""
+        return dashboard_stats(self, days)
+
+
+TECHNIQUES = [("session token theft", r"decoy session token"), ("Discord token theft", r"fake Discord token"),
+              ("browser data theft", r"sent the fake (browser|credit card)"),
+              ("wallet theft", r"sent the fake (wallet|seed)"), ("searching for secrets", r"looked for|read "),
+              ("clipper", r"clipper"), ("DPAPI decryption", r"DPAPI"), ("time bomb", r"time bomb"),
+              ("VM/sandbox checks", r"VM/sandbox"), ("spreading", r"spreads|mods folders"), ("autostart", r"autostart"),
+              ("crypto miner", r"mining|miner"), ("hidden reflection", r"reflection"), ("downloaded code", r"downloaded"),
+              ("webhook/paste upload", r"uploaded data|webhook|paste"), ("camouflage", r"imitate|framework"),
+              ("hidden program", r"hidden program|dropped a program"), ("raw connections", r"raw connections"),
+              ("remote control", r"WebSocket|remote config")]
+_IMAGES_CACHE: dict[str, Any] = {"t": 0.0, "v": []}
+
+
+def _meminfo() -> dict[str, int]:
+    out = {}
+    try:
+        for line in Path("/proc/meminfo").read_text().splitlines():
+            k, _, v = line.partition(":")
+            if k in ("MemTotal", "MemAvailable", "SwapTotal", "SwapFree"):
+                out[k] = int(v.split()[0]) * 1024
+    except (OSError, ValueError):
+        pass
+    return out
+
+
+def _docker_images() -> list[dict[str, str]]:
+    if time.time() - _IMAGES_CACHE["t"] < 60:
+        return _IMAGES_CACHE["v"]
+    try:
+        r = orchestrator._docker("images", "--format", "{{.Repository}}:{{.Tag}}|{{.Size}}|{{.CreatedSince}}",
+                                 timeout=15, check=False)
+        imgs = [dict(zip(("image", "size", "created"), line.split("|"))) for line in r.stdout.splitlines()
+                if line.startswith("antirat-sandbox")]
+    except Exception:
+        imgs = []
+    _IMAGES_CACHE.update(t=time.time(), v=imgs)
+    return imgs
+
+
+def dashboard_stats(svc: "SandboxService", days: int = 30) -> dict[str, Any]:
+    import collections
+    import datetime as dt
+    rows = svc.history.recent(days)
+    per_day: dict[str, dict[str, Any]] = {}
+    hosts, hooks, techs, files = collections.Counter(), collections.Counter(), collections.Counter(), {}
+    for r in rows:
+        day = dt.datetime.fromtimestamp(r["started"] or 0).strftime("%Y-%m-%d")
+        d = per_day.setdefault(day, {"day": day, "malicious": 0, "suspicious": 0, "nothing": 0, "failed": 0,
+                                     "cached": 0, "boot": [], "seconds": []})
+        f = files.setdefault(r["sha256"], {"sha256": r["sha256"], "file": r["file"], "count": 0, "verdict": r["verdict"],
+                                           "last": r["started"], "id": r["id"]})
+        f["count"] += 1
+        if r["cached_from"]:
+            d["cached"] += 1
+            continue
+        d[r["verdict"] if r["verdict"] in d else "failed"] += 1
+        try:
+            rep = json.loads(r["report"] or "{}")
+        except ValueError:
+            rep = {}
+        game = rep.get("game") or {}
+        boot = game.get("titleAt") or game.get("bootSeconds")
+        if isinstance(boot, (int, float)) and boot > 0:
+            d["boot"].append(boot)
+        if r["seconds"]:
+            d["seconds"].append(r["seconds"])
+        if r["verdict"] in ("malicious", "suspicious"):
+            seen = set()
+            for h in rep.get("http") or []:
+                host = str(h.get("host", ""))
+                if host and not orchestrator.GAME_HOSTS.search(host):
+                    seen.add(host)
+                    m = re.search(r"/api/webhooks/(\d+)", str(h.get("path", "")))
+                    if m:
+                        hooks[f"{host}/api/webhooks/{m.group(1)}"] += 1
+            for c in rep.get("canariesSent") or []:
+                seen.add(str(c.get("host", "")))
+            hosts.update(h for h in seen if h)
+            text = " ".join(x.get("text", "") for x in rep.get("reasons") or []) or (r["summary"] or "")
+            techs.update(name for name, rx in TECHNIQUES if re.search(rx, text, re.I))
+    today = dt.date.today()
+    series = []
+    for i in range(days - 1, -1, -1):
+        day = (today - dt.timedelta(days=i)).strftime("%Y-%m-%d")
+        d = per_day.get(day) or {"day": day, "malicious": 0, "suspicious": 0, "nothing": 0, "failed": 0, "cached": 0,
+                                 "boot": [], "seconds": []}
+        runs = d["malicious"] + d["suspicious"] + d["nothing"] + d["failed"]
+        series.append({"day": day, "malicious": d["malicious"], "suspicious": d["suspicious"], "nothing": d["nothing"],
+                       "failed": d["failed"], "cached": d["cached"], "runs": runs,
+                       "failedRate": round(d["failed"] / runs, 3) if runs else None,
+                       "boot": round(sum(d["boot"]) / len(d["boot"]), 1) if d["boot"] else None,
+                       "seconds": round(sum(d["seconds"]) / len(d["seconds"]), 1) if d["seconds"] else None})
+    suite = None
+    try:
+        suite = json.loads((svc.state / "testsuite.json").read_text())
+    except (OSError, ValueError):
+        pass
+    try:
+        load = os.getloadavg()
+    except OSError:
+        load = (0.0, 0.0, 0.0)
+    try:
+        disk = shutil.disk_usage(svc.state)
+        disk_d = {"total": disk.total, "used": disk.used, "free": disk.free}
+    except OSError:
+        disk_d = {}
+    with svc.lock:
+        running = sum(1 for r in svc.live_runs.values() if r["phase"] != "queued")
+    return {"days": series,
+            "top": {"hosts": hosts.most_common(10), "webhooks": hooks.most_common(10), "techniques": techs.most_common(12),
+                    "files": sorted(files.values(), key=lambda f: (-f["count"], -(f["last"] or 0)))[:10]},
+            "testsuite": suite,
+            "health": {"load": [round(x, 2) for x in load], "cpus": os.cpu_count(), "memory": _meminfo(), "disk": disk_d,
+                       "images": _docker_images(), "running": running, "waiting": svc.waiting(), "parallel": svc.parallel,
+                       "queueLimit": svc.queue_limit, "storedJars": len(list(svc.jars.glob("*.jar")))},
+            "engine": orchestrator.ENGINE, "time": time.time()}

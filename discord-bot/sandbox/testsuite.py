@@ -129,7 +129,7 @@ def main() -> int:
 
     timeout = int(env.get("SANDBOX_BOOT_SECONDS", "240")) + a.seconds + 600 * len(wanted)
     print(f"{len(wanted)} test mods -> {url}, {a.seconds}s each, {a.parallel} at a time\n")
-    failed, t0 = 0, time.time()
+    failed, t0, results = 0, time.time(), []
     with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, a.parallel)) as pool:
         futures = {pool.submit(run_one, url, secret, jars[m], a.seconds, timeout): m for m in wanted}
         for fut in concurrent.futures.as_completed(futures):
@@ -137,6 +137,9 @@ def main() -> int:
             report = fut.result()
             problems = check(mod, report, expected[mod])
             failed += bool(problems)
+            results.append({"mod": mod, "verdict": report.get("verdict"), "expected": expected[mod].get("verdict"),
+                            "ok": not problems, "problems": problems, "seconds": int(report.get("seconds") or 0),
+                            "runId": report.get("runId")})
             mark = "OK  " if not problems else "FAIL"
             print(f"{mark} {mod:16} {str(report.get('verdict')):11} {int(report.get('seconds') or 0):>4}s  "
                   + ("; ".join(problems) if problems else ""))
@@ -144,6 +147,14 @@ def main() -> int:
                 print(f"     {str(report.get('summary', ''))[:300]}")
             sys.stdout.flush()
     print(f"\n{len(wanted) - failed}/{len(wanted)} as expected ({int(time.time() - t0)}s)")
+    # the dashboard overview shows the last result
+    state = Path(env.get("SANDBOX_STATE_DIR") or "/var/lib/antirat-sandbox")
+    try:
+        (state / "testsuite.json").write_text(json.dumps({
+            "time": time.time(), "total": len(wanted), "passed": len(wanted) - failed, "seconds": int(time.time() - t0),
+            "results": sorted(results, key=lambda r: r["mod"])}))
+    except OSError as ex:
+        print(f"(result not saved for the dashboard: {ex})")
     return 1 if failed else 0
 
 

@@ -148,7 +148,7 @@ def make_handler(w: Worker):
         def do_GET(self):  # noqa: N802
             url = urlparse(self.path)
             q = parse_qs(url.query)
-            if url.path not in ("/health", "/live", "/history", "/report"):
+            if url.path not in ("/health", "/live", "/history", "/report", "/screen", "/stats"):
                 self._send(404, {"error": "not found"})
                 return
             if not self._guard(b""):
@@ -161,6 +161,19 @@ def make_handler(w: Worker):
                                                 "versions": orchestrator.available_versions(), "stats": svc.stats()})
             elif url.path == "/live":
                 self._send(200, svc.live())
+            elif url.path == "/screen":
+                png = svc.screen((q.get("run") or [""])[0][:32])
+                if png is None:
+                    self._send(404, {"error": "no picture"})
+                else:
+                    self.send_response(200)
+                    self.send_header("Content-Type", "image/png")
+                    self.send_header("Content-Length", str(len(png)))
+                    self.send_header("Cache-Control", "no-store")
+                    self.end_headers()
+                    self.wfile.write(png)
+            elif url.path == "/stats":
+                self._send(200, svc.dashboard(30))
             elif url.path == "/history":
                 def num(k: str, d: int) -> int:
                     try:
@@ -168,7 +181,8 @@ def make_handler(w: Worker):
                     except ValueError:
                         return d
                 self._send(200, svc.history.list(num("limit", 50), num("offset", 0), (q.get("q") or [""])[0][:100],
-                                                 (q.get("verdict") or [""])[0][:20]))
+                                                 (q.get("verdict") or [""])[0][:20], (q.get("host") or [""])[0][:120],
+                                                 (q.get("tech") or [""])[0][:60], num("since", 0), num("until", 0)))
             else:
                 item = svc.history.get((q.get("id") or [""])[0][:32])
                 self._send(200 if item else 404, item or {"error": "unknown run"})

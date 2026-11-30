@@ -243,6 +243,7 @@ public final class Observe {
     /** Threads a mod started: java thread id -> [name, by]. */
     static final Map<Long, String[]> MOD_THREADS = new java.util.concurrent.ConcurrentHashMap<>();
     static final Map<Long, Integer> BUSY = new java.util.concurrent.ConcurrentHashMap<>();
+    static final Map<Long, double[]> LOAD = new java.util.concurrent.ConcurrentHashMap<>();
     static final int REAL_CORES = Runtime.getRuntime().availableProcessors();
 
     /** The mod that started a thread itself (directly or through an executor) - not JDK threads (AWT, HTTP client)
@@ -279,6 +280,18 @@ public final class Observe {
         String[] info = MOD_THREADS.get(t.getJavaThreadId());
         if (info == null) return;
         double core = (e.getFloat("user") + e.getFloat("system")) * REAL_CORES; // share of one core
+        // a sample every 10 s (average of five 2 s readings) for the dashboard's CPU curves
+        double[] acc = LOAD.computeIfAbsent(t.getJavaThreadId(), k -> new double[2]);
+        acc[0] += core;
+        if (++acc[1] >= 5) {
+            long avg = Math.round(acc[0] / acc[1] * 100);
+            acc[0] = 0;
+            acc[1] = 0;
+            if (avg >= 3) {
+                emitAt(e.getStartTime().toEpochMilli(), "{\"type\":\"tload\",\"thread\":" + q(info[0]) + ",\"load\":" + avg
+                        + ",\"by\":" + q(info[1]) + "}");
+            }
+        }
         if (core < 0.6) return;
         int busy = BUSY.merge(t.getJavaThreadId(), 2, Integer::sum);
         if (busy == 10 || busy == 30 || busy == 60) {

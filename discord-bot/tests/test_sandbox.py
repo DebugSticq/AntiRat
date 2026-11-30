@@ -450,6 +450,13 @@ class WorkerProtocolTest(unittest.TestCase):
         status, live = self.req("GET", "/live")
         self.assertEqual(status, 200)
         self.assertIn("runs", live)
+        status, stats = self.req("GET", "/stats")
+        self.assertEqual(status, 200)
+        self.assertEqual(len(stats["days"]), 30)
+        status, _ = self.req("GET", "/screen?run=nope")
+        self.assertEqual(status, 404)
+        status, hist = self.req("GET", "/history?limit=5&host=t.jar&since=1")
+        self.assertEqual(status, 200)
 
     def test_signature_covers_query_and_replay(self):
         status, _ = self.req("GET", "/history?limit=5&q=x", sign_target="/history?limit=5")
@@ -513,6 +520,83 @@ def test_testsuite_check():
     assert testsuite.check("clipper", {"verdict": "malicious", "summary": "The mod ... (clipper).", "clipboard": [1]}, exp) == []
     bad = testsuite.check("clipper", {"verdict": "nothing", "summary": "", "clipboard": []}, exp)
     assert len(bad) == 3
+
+
+class DashboardDataTest(unittest.TestCase):
+    def test_stats_filters_and_screen(self):
+        svc = service.SandboxService(Path(tempfile.mkdtemp()))
+        now = time.time()
+        bad = {"verdict": "malicious", "summary": "The mod sent the fake Discord token to evil.example.",
+               "reasons": [{"text": "sent the fake Discord token to evil.example", "level": "bad", "points": 10}],
+               "http": [{"host": "evil.example", "path": "/api/webhooks/123/abc", "method": "POST"}],
+               "game": {"titleAt": 50}}
+        svc.history.add("a", "1" * 64, bad, {}, now - 86400 * 2, now - 86400 * 2 + 100)
+        svc.history.add("b", "2" * 64, {"verdict": "nothing", "summary": "No token theft", "game": {"titleAt": 40}}, {}, now - 60, now)
+        svc.history.add("c", "2" * 64, {"verdict": "failed", "summary": "did not start"}, {}, now - 30, now)
+        d = svc.dashboard(30)
+        self.assertEqual(len(d["days"]), 30)
+        self.assertEqual(d["days"][-1]["runs"], 2)
+        self.assertEqual(d["days"][-1]["failedRate"], 0.5)
+        self.assertEqual(json.loads(json.dumps(d["top"]["hosts"])), [["evil.example", 1]])
+        self.assertEqual(json.loads(json.dumps(d["top"]["webhooks"])), [["evil.example/api/webhooks/123", 1]])
+        self.assertIn(("Discord token theft", 1), d["top"]["techniques"])
+        self.assertEqual(d["top"]["files"][0]["count"], 2)
+        self.assertIn("load", d["health"])
+        self.assertEqual(svc.history.list(host="evil.example")["total"], 1)
+        self.assertEqual(svc.history.list(tech="Discord token")["total"], 1)
+        self.assertEqual(svc.history.list(since=now - 3600)["total"], 2)
+        self.assertEqual(svc.history.list(until=now - 3600)["total"], 1)
+        # screen: only for a running run, only real PNGs
+        work = Path(tempfile.mkdtemp())
+        (work / "out").mkdir()
+        (work / "out" / "screen.png").write_bytes(b"\x89PNG\r\n\x1a\nxx")
+        svc.live_runs["r"] = {"id": "r", "phase": "running", "work": str(work), "queuedAt": now}
+        self.assertTrue(svc.screen("r").startswith(b"\x89PNG"))
+        self.assertIsNone(svc.screen("other"))
+        (work / "out" / "screen.png").write_bytes(b"<html>")
+        self.assertIsNone(svc.screen("r"))
+
+    def test_xwd_to_png(self):
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "sandbox" / "runner"))
+        import struct
+        import zlib
+        import launch
+        w, hgt = 64, 48
+        header = struct.pack(">25I", 100, 7, 2, 24, w, hgt, 0, 0, 32, 0, 32, 32, w * 4, 4, 0xFF0000, 0xFF00, 0xFF, 8, 256, 0,
+                             w, hgt, 0, 0, 0)
+        px = bytearray(w * hgt * 4)
+        for y in range(10, 30):
+            for x in range(20, 40):
+                px[(y * w + x) * 4:(y * w + x) * 4 + 4] = bytes((0x30, 0x20, 0xC0, 0))  # little-endian BGRX: r=0xC0
+        png = launch.xwd_to_png(header + bytes(px))
+        self.assertTrue(png.startswith(b"\x89PNG"))
+        iw, ih = struct.unpack(">II", png[16:24])
+        self.assertTrue(20 <= iw <= 40 and 20 <= ih <= 40)  # cropped to the drawn area (+ margin)
+        raw = zlib.decompress(png[png.index(b"IDAT") + 4:png.index(b"IEND") - 8])
+        self.assertIn(bytes((0xC0, 0x20, 0x30)), raw)
+
+    def test_live_viz_baits_threads_files(self):
+        tmp = Path(tempfile.mkdtemp())
+        events = [{"type": "start", "epoch": int(START * 1000), "t": 0},
+                  {"type": "probe", "op": "exists", "path": "/sb/game/C:\\Users\\A\\AppData\\Roaming\\discord\\Local Storage\\leveldb",
+                   "found": True, "by": "x.Y.z", "t": 9000},
+                  {"type": "thread", "name": "Render thread", "by": "x.Y.z", "t": 9500},
+                  {"type": "tload", "thread": "Render thread", "load": 80, "by": "x.Y.z", "t": 20000}]
+        body = base64.b64encode(CANARIES["Discord token"].encode()).decode()
+        sink = [{"type": "http", "method": "POST", "host": "evil.example", "path": "/x", "bodyLen": 40, "body": body, "tag": "", "t": START + 12}]
+        work = make_work(tmp, events, sink, STATUS_OK, None)
+        (work / "canaries.json").write_text(json.dumps(CANARIES))
+        v = orchestrator.live_view(work)["viz"]
+        baits = {b["name"]: b for b in v["baits"]}
+        self.assertEqual(baits["Discord token"]["state"], "sent")
+        self.assertEqual(baits["Discord token"]["to"], ["evil.example"])
+        self.assertEqual(baits["Steam login"]["state"], "untouched")
+        self.assertEqual(v["threads"][0]["load"], [[20.0, 80]])
+        self.assertTrue(v["threads"][0]["mimic"])
+        self.assertTrue(v["files"][0]["name"].startswith("C:\\Users\\A"))
+        dump = json.dumps(v)
+        self.assertNotIn(CANARIES["Discord token"], dump)  # decoy values never leave the host
+        self.assertNotIn(body, dump)
 
 
 class StaticScanTest(unittest.TestCase):
