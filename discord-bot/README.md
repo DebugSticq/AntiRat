@@ -130,6 +130,10 @@ Rats try not to be seen. The sandbox counters the usual tricks:
 
 * **World join.** The game joins a small prepared world (generated with the official server when the image is built).
   Many rats only start once a world or server is joined. The observation time starts when the game is ready.
+* **Server join (optional).** With `SANDBOX_MULTIPLAYER=1` the runner starts a local vanilla server (offline mode)
+  and the game joins it as `mc.hypixel.net` (`SANDBOX_MP_HOST`), for rats that only act on a server join or on
+  specific servers. Costs ~1.5 GB more memory and 20-60 s per run; if the server does not come up, the game joins the
+  singleplayer world instead and the report says why.
 * **Time bombs are skipped.** Long `Thread.sleep`, `TimeUnit.sleep`, scheduler and `Timer` delays in mod code are cut
   to one second, and the mod's clock (`currentTimeMillis`, `nanoTime`) jumps forward by the skipped time - a rat that
   waits ten minutes acts after a second. Long waits are reported themselves.
@@ -172,6 +176,25 @@ Rats try not to be seen. The sandbox counters the usual tricks:
 * **Tamper-proof log.** Every observer event is signed with an HMAC chain; the key is read and deleted before any mod
   code runs. Forged, changed or deleted events make the run *malicious*, a silent observer makes it *suspicious*.
 * **Timeline.** Every report has a timeline (seconds since start) of what happened when.
+
+### Testing the sandbox with harmless test rats
+
+`sandbox/test-rats` holds eleven small Fabric mods that behave like typical rats - a webhook stealer, a searcher, a
+time bomb, a DPAPI decryptor, a clipper, a stage-2 loader, an obfuscated stealer, a VM-aware stealer, a
+screenshot/WebSocket "RAT" - plus two clean mods that must stay *nothing*. They are harmless by construction: they do
+nothing unless `/sb/game` exists (only inside the sandbox), and they only talk to `*.antirat-test.invalid`, a name
+that cannot exist on the internet. What they "steal" are the sandbox's own decoys.
+
+After every update, on the host:
+
+```bash
+sudo python3 discord-bot/sandbox/testsuite.py            # all of them (builds the jars on first use)
+sudo python3 discord-bot/sandbox/testsuite.py -j 2 clipper time-bomb
+```
+
+Every mod is run fresh through the worker and compared with `test-rats/expected.json`; exit code 0 means everything
+was recognised as expected. The runs show up in the scan history like any other scan (requester `testsuite`).
+Building needs a JDK; without one the script builds in a temporary `eclipse-temurin:21-jdk` container.
 
 ### How the sandbox is isolated
 

@@ -49,7 +49,7 @@ DOCKER = os.environ.get("SANDBOX_DOCKER", "docker")
 MAX_EVENTS_BYTES = 20 * 1024 * 1024
 PREFIX = "antirat-sb-"
 # Bump when detection changes: cached results of older engines are not reused.
-ENGINE = "6"
+ENGINE = "7"
 BOOT_SECONDS = int(os.environ.get("SANDBOX_BOOT_SECONDS", "240"))
 
 # Hosts the game itself talks to (the decoy token going there is expected, not theft).
@@ -440,6 +440,16 @@ def run_sandbox(jar: Path, *, runtime: str = "runsc", seconds: int = 120, extra_
                "SB_STEAM": canaries["Steam login"], "SB_AESKEY": aes_key.hex(),
                "SB_USERNAME": ident["mcname"], "SB_UUID": ident["mcuuid"], "SB_WINUSER": ident["winuser"],
                "SB_COMPUTER": ident["computer"], "SB_CLIP": ident["clip"]}
+        # Optional fake multiplayer join: a local server inside the runner, reached under a well-known address
+        multiplayer = os.environ.get("SANDBOX_MULTIPLAYER", "0") == "1"
+        mp_host = re.sub(r"[^A-Za-z0-9.-]", "", os.environ.get("SANDBOX_MP_HOST", "mc.hypixel.net"))[:80] or "mc.hypixel.net"
+        mp_args: list[str] = []
+        if multiplayer:
+            env.update({"SB_MULTIPLAYER": "1", "SB_MP_HOST": mp_host})
+            parent = mp_host.split(".", 1)[1] if mp_host.count(".") >= 2 else ""
+            for h in {mp_host, parent} - {""}:
+                mp_args += ["--add-host", f"{h}:127.0.0.1"]
+        memory = "4500m" if multiplayer else "3g"
         env_args = [x for k, v in env.items() for x in ("-e", f"{k}={v}")]
         # Own resolv.conf: every name is resolved by the sinkhole (bypasses Docker's embedded DNS completely).
         (work / "resolv.conf").write_text(f"nameserver {sink_ip}\noptions ndots:0 attempts:1 timeout:2\n")
@@ -449,7 +459,7 @@ def run_sandbox(jar: Path, *, runtime: str = "runsc", seconds: int = 120, extra_
                 "--hostname", ident["computer"], "--mac-address", ident["mac"],
                 "--log-driver", "json-file", "--log-opt", "max-size=1m", "--log-opt", "max-file=1",
                 "-v", f"{work / 'resolv.conf'}:/etc/resolv.conf:ro",
-                "--runtime", runtime, "--user", "10001:10001", "--memory", "3g", "--memory-swap", "3g",
+                "--runtime", runtime, "--user", "10001:10001", "--memory", memory, "--memory-swap", memory, *mp_args,
                 "--cpus", "2", "--pids-limit", "1024", "--ulimit", "nofile=8192:8192", "--shm-size", "256m",
                 "--tmpfs", "/tmp:size=1g,exec,nosuid,mode=1777", "--tmpfs", "/home/player:size=256m,nosuid,uid=10001,gid=10001",
                 "--tmpfs", "/sb/game:size=1g,exec,nosuid,uid=10001,gid=10001",
@@ -458,7 +468,7 @@ def run_sandbox(jar: Path, *, runtime: str = "runsc", seconds: int = 120, extra_
                 *env_args, image, "run")
         progress("running", work)
         try:
-            _docker("wait", runner_name, timeout=seconds + boot + 120)
+            _docker("wait", runner_name, timeout=seconds + boot + 120 + (180 if multiplayer else 0))
         except subprocess.TimeoutExpired:
             pass
         runner = runner_state(runner_name, canaries)
@@ -885,7 +895,8 @@ def build_report(jar: Path, work: Path, canaries: dict[str, str], seconds: int, 
             sockets.append({"host": e.get("host"), "port": e.get("port"), "by": by})
         elif t == "error":
             errors.append(e.get("what"))
-    for key, label in (("titleAt", "title screen"), ("worldAt", "joined the world")):
+    mp_label = f"joined the server {status['multiplayer']}" if status.get("multiplayer") else "joined the world"
+    for key, label in (("titleAt", "title screen"), ("worldAt", mp_label)):
         if status.get(key) is not None:
             tl(float(status[key]), "game", label)
     timeline.sort(key=lambda x: x["t"])
@@ -984,7 +995,8 @@ def build_report(jar: Path, work: Path, canaries: dict[str, str], seconds: int, 
             f" ({crash[:200]})" if crash else "")
     else:
         verdict = "nothing"
-        where = "in a world" if status.get("worldJoined") else "on the title screen"
+        where = (f"on the server {status['multiplayer']}" if status.get("worldJoined") and status.get("multiplayer")
+                 else "in a world" if status.get("worldJoined") else "on the title screen")
         summary = (f"No token theft, data upload, hidden program or suspicious connection was observed while the game "
                    f"was running {where} (time bombs skipped, Windows profile emulated). Rats can still wait for a "
                    f"specific server or player - this is not a guarantee.")
@@ -1001,6 +1013,7 @@ def build_report(jar: Path, work: Path, canaries: dict[str, str], seconds: int, 
                      "events": chain["events"], "maxGapSeconds": round(chain["maxGap"], 1), "tampered": tampered},
         "game": {"started": started_ok, "reachedTitle": bool(status.get("reachedTitle")),
                  "worldJoined": bool(status.get("worldJoined")), "world": bool(status.get("world")),
+                 "multiplayer": status.get("multiplayer") or "", "multiplayerError": status.get("multiplayerError", ""),
                  "bootSeconds": status.get("bootSeconds"), "titleAt": status.get("titleAt"), "worldAt": status.get("worldAt"),
                  "observedSeconds": status.get("observeSeconds"), "ranSeconds": status.get("ranSeconds"),
                  "crash": crash, "crashDetails": details, "gl": status.get("gl", ""),
@@ -1088,7 +1101,7 @@ def live_view(work: Path) -> dict[str, Any]:
     log_tail = [_LOG_SECRETS.sub(lambda m: (m.group(1) or "") + "•••", l)[:300] for l in _tail_lines(work / "out" / "game.log", 24 * 1024)[-40:]]
     elapsed = round(time.time() - status["startedAt"], 1) if status.get("startedAt") else None
     return {"game": {k: status.get(k) for k in ("phase", "titleAt", "worldAt", "worldJoined", "world", "bootSeconds",
-                                                "crash", "modName", "observeSeconds", "gl", "backend")},
+                                                "crash", "modName", "observeSeconds", "gl", "backend", "multiplayer")},
             "elapsed": elapsed, "feed": feed[-150:], "log": log_tail}
 
 

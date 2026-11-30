@@ -9,6 +9,9 @@ ARG NO_ASSETS=0
 # Minecraft, Fabric, Fabric API and the world template first: this layer stays cached when only the agent changes.
 COPY prepare.py /build/
 RUN python3 /build/prepare.py --mc "$MC_VERSION" --out /opt/mc $( [ "$NO_ASSETS" = 1 ] && echo --no-assets )
+# Dedicated server for the optional fake multiplayer join (own layer: does not invalidate the one above)
+COPY prepare_server.py /build/
+RUN python3 /build/prepare_server.py --mc "$MC_VERSION" --out /opt/mc
 COPY Observe.java /build/
 COPY selftest /build/selftest
 # Compile the observer against the game's own ASM and run its self-test (the build fails if a hook is broken).

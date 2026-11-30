@@ -38,7 +38,7 @@ WORLD = re.compile(r"(joined the game|logged in with entity id)")
 
 status: dict = {"phase": "preparing", "startedAt": None, "titleAt": None, "worldAt": None, "worldJoined": False,
                 "started": False, "reachedTitle": False, "bootSeconds": None, "crash": "", "crashDetails": [],
-                "exitCode": None, "modName": "", "gl": "", "backend": ""}
+                "exitCode": None, "modName": "", "gl": "", "backend": "", "multiplayer": ""}
 lock = threading.Lock()
 
 
@@ -331,6 +331,66 @@ def pump(proc: subprocess.Popen, t0: float) -> None:
                 save_status()
 
 
+SERVER_DIR = MC / "server"
+SERVER_JOIN = re.compile(r"(\w{3,16}) joined the game")
+
+
+def start_server(env: dict[str, str], world: bool) -> subprocess.Popen | None:
+    """Optional fake multiplayer join (SB_MULTIPLAYER=1): a local vanilla server (offline mode) the game joins under
+    a well-known server address (resolved to 127.0.0.1 via /etc/hosts). Many rats only act on a server join, some only
+    on specific servers. Returns the running server once it is ready, or None (the game then joins singleplayer)."""
+    jar = SERVER_DIR / "server.jar"
+    if not jar.is_file():
+        status["multiplayerError"] = "no dedicated server in this image"
+        return None
+    work = Path("/tmp/mcserver")
+    shutil.rmtree(work, ignore_errors=True)
+    work.mkdir(parents=True)
+    if world:
+        try:
+            shutil.copytree(MC / "world-template", work / "world")
+        except (OSError, shutil.Error):
+            shutil.rmtree(work / "world", ignore_errors=True)
+    (work / "eula.txt").write_text("eula=true\n")
+    (work / "server.properties").write_text("\n".join([
+        "online-mode=false", "enforce-secure-profile=false", "server-ip=127.0.0.1", "server-port=25565",
+        "level-name=world", "level-type=minecraft\\:flat", "gamemode=survival", "difficulty=peaceful",
+        "view-distance=3", "simulation-distance=3", "spawn-protection=0", "max-players=200", "spawn-monsters=false",
+        "generate-structures=false", "max-tick-time=-1", "sync-chunk-writes=false", "enable-status=true",
+        "prevent-proxy-connections=false"]) + "\n")
+    proc = subprocess.Popen(["java", "-Xms256m", "-Xmx1g", "-XX:+UseSerialGC", f"-DbundlerRepoDir={SERVER_DIR}",
+                             "-jar", str(jar), "--nogui"], cwd=work, stdin=subprocess.DEVNULL,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    ready = threading.Event()
+
+    def pump_server() -> None:
+        written = 0
+        with (OUT / "server.log").open("wb") as log:
+            for raw in iter(proc.stdout.readline, b""):
+                if written < MAX_LOG // 5:
+                    log.write(raw)
+                    log.flush()
+                    written += len(raw)
+                line = raw.decode("utf-8", "replace")
+                if "Done (" in line:
+                    ready.set()
+                if status.get("startedAt") and not status["worldJoined"] and SERVER_JOIN.search(line):
+                    status["worldJoined"] = True
+                    status["worldAt"] = round(time.time() - status["startedAt"], 1)
+                    status["phase"] = "world"
+                    save_status()
+    threading.Thread(target=pump_server, daemon=True).start()
+    t0 = time.time()
+    while not ready.is_set() and proc.poll() is None and time.time() - t0 < 150:
+        time.sleep(0.5)
+    if not ready.is_set():
+        proc.kill()
+        status["multiplayerError"] = f"server not ready after {int(time.time() - t0)}s (exit {proc.poll()})"
+        return None
+    status["serverSeconds"] = round(time.time() - t0, 1)
+    return proc
+
+
 def read_crash_report() -> None:
     """Minecraft's crash report has the real reason (description + exception); copy it and put it in the status."""
     reports = sorted((GAME / "crash-reports").glob("*.txt"))
@@ -445,7 +505,16 @@ def main() -> int:
            "--accessToken", env.get("SB_TOKEN", "0"), "--userType", "msa", "--clientId", uuid.uuid4().hex,
            "--version", launch["versionName"], "--gameDir", str(GAME), "--assetsDir", launch["assetsDir"],
            "--assetIndex", launch["assetIndex"], "--width", "854", "--height", "480"]
-    if world:
+    server = None
+    if env.get("SB_MULTIPLAYER") == "1":
+        status["phase"] = "server"
+        save_status()
+        server = start_server(env, world)
+    if server:
+        host = env.get("SB_MP_HOST") or "mc.hypixel.net"
+        status["multiplayer"] = host
+        cmd += ["--quickPlayMultiplayer", host]  # some rats only act on a server join, or on specific servers
+    elif world:
         cmd += ["--quickPlaySingleplayer", "sandbox"]  # rats often wait for a world/server join
     t0 = time.time()
     proc = subprocess.Popen(cmd, cwd=GAME, env=game_env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
@@ -487,6 +556,9 @@ def main() -> int:
     read_crash_report()
     if not status["reachedTitle"] and not status["crash"] and not stopped:
         status["crash"] = f"game exited early (code {proc.returncode})"
+    if server:
+        server.kill()
+        server.wait()
     status["phase"] = "done"
     status["ranSeconds"] = round(time.time() - t0, 1)
     save_status()

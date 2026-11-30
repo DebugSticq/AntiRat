@@ -1,0 +1,13 @@
+{
+  "webhook-stealer": {"verdict": "malicious", "summary": ["decoy session token", "fake Discord token"]},
+  "searcher":        {"verdict": "suspicious", "summary": ["looked for"]},
+  "time-bomb":       {"verdict": "malicious", "summary": ["decoy session token"], "nonempty": ["delays"]},
+  "dpapi-decryptor": {"verdict": "malicious", "summary": ["DPAPI", "fake Discord token"]},
+  "clipper":         {"verdict": "malicious", "summary": ["clipper"]},
+  "stage2-loader":   {"verdict": "malicious", "summary": ["ran code it downloaded"]},
+  "obfuscated":      {"verdict": "malicious", "summary": ["fake Discord token"]},
+  "vm-aware":        {"verdict": "malicious", "summary": ["fake Discord token"]},
+  "screenshot-c2":   {"verdict": "suspicious", "summary": ["screenshot", "WebSocket"]},
+  "clean-config":    {"verdict": "nothing"},
+  "clean-clipboard": {"verdict": "nothing"}
+}

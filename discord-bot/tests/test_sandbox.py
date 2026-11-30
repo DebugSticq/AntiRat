@@ -12,6 +12,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import sys
 import tempfile
 import threading
@@ -431,3 +432,25 @@ class WorkerProtocolTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_test_rats_have_expectations():
+    rats = Path(__file__).resolve().parents[1] / "sandbox" / "test-rats"
+    expected = json.loads((rats / "expected.json").read_text())
+    mods = {p.stem for p in (rats / "src" / "mods").glob("*.java")}
+    assert mods == set(expected)
+    for mod, exp in expected.items():
+        assert exp["verdict"] in ("malicious", "suspicious", "nothing"), mod
+        src = (rats / "src" / "mods" / f"{mod}.java").read_text()
+        # every address is built on HOST (*.invalid): a test mod can never reach a real server
+        for m in re.finditer(r'"[a-z]+://[^"]*"', src):
+            assert src[m.end():].lstrip().startswith("+ HOST"), (mod, m.group())
+    assert 'HOST = "antirat-test.invalid"' in (rats / "src" / "Base.java").read_text()
+
+
+def test_testsuite_check():
+    from sandbox import testsuite
+    exp = {"verdict": "malicious", "summary": ["clipper"], "nonempty": ["clipboard"]}
+    assert testsuite.check("clipper", {"verdict": "malicious", "summary": "The mod ... (clipper).", "clipboard": [1]}, exp) == []
+    bad = testsuite.check("clipper", {"verdict": "nothing", "summary": "", "clipboard": []}, exp)
+    assert len(bad) == 3

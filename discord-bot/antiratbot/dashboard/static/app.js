@@ -170,7 +170,7 @@ async function showOverview() {
 
 // ------------------------------------------------------------------------------------------ live
 const STEPS = ["queued", "preparing", "dependencies", "running", "analysing"];
-const GAME = { preparing: "setting up", booting: "booting", title: "title screen", world: "in a world", stopping: "stopping", done: "finished" };
+const GAME = { preparing: "setting up", server: "starting server", booting: "booting", title: "title screen", world: "in a world", stopping: "stopping", done: "finished" };
 
 function stepper(phase) {
   const idx = STEPS.indexOf(phase);
@@ -200,7 +200,7 @@ function liveCard(run) {
   return h("section", { class: "card live", "data-run": run.id },
     h("div", { class: "live-head" },
       h("div", {}, h("h2", { text: run.file }), h("div", { class: "muted", text: who(run.requester) + " · " + run.sha256.slice(0, 16) + "…" })),
-      h("div", { class: "right" }, h("span", { class: "pill live-pill", text: game.phase ? GAME[game.phase] || game.phase : run.phase }),
+      h("div", { class: "right" }, h("span", { class: "pill live-pill", text: game.phase ? (game.phase === "world" && game.multiplayer ? "on " + game.multiplayer : GAME[game.phase] || game.phase) : run.phase }),
         h("div", { class: "muted", text: run.startedAt ? "started " + ago(run.startedAt) : "queued " + ago(run.queuedAt) }))),
     stepper(run.phase), progress, feed, log,
     game.crash ? h("div", { class: "crash", text: "Crash: " + game.crash }) : null);
@@ -397,8 +397,8 @@ async function openReport(id) {
       h("span", { text: "Requested by" }), h("span", { text: who(item.requester) || "–" }),
       h("span", { text: "SHA-256" }), h("span", { class: "mono wrap", text: item.sha256 }),
       h("span", { text: "Minecraft" }), h("span", { text: (r.minecraft || item.minecraft || "–") + " · engine " + (r.engine || item.engine || "?") }),
-      h("span", { text: "Game" }), h("span", { text: [g.worldJoined ? `world joined at ${g.worldAt}s` : g.reachedTitle ? `title screen at ${g.titleAt ?? g.bootSeconds}s` : "did not reach the title screen",
-        g.observedSeconds ? `observed ${g.observedSeconds}s` : "", g.backend || ""].filter(Boolean).join(" · ") }),
+      h("span", { text: "Game" }), h("span", { text: [g.worldJoined ? (g.multiplayer ? `joined server ${g.multiplayer} at ${g.worldAt}s` : `world joined at ${g.worldAt}s`) : g.reachedTitle ? `title screen at ${g.titleAt ?? g.bootSeconds}s` : "did not reach the title screen",
+        g.observedSeconds ? `observed ${g.observedSeconds}s` : "", g.backend || "", g.multiplayerError ? `multiplayer failed: ${g.multiplayerError}` : ""].filter(Boolean).join(" · ") }),
       h("span", { text: "Observer log" }), h("span", { class: obs.tampered ? "bad-text" : "", text: obs.signed ? (obs.intact ? `intact · ${obs.events} signed events` : "BROKEN: " + (obs.problems || []).join("; ")) : "unsigned" }),
       h("span", { text: "Session token" }), h("span", { text: tok.sent && tok.sent.length ? "SENT to " + tok.sent.map((s) => s.host).join(", ") : tok.read ? "read by " + (tok.readBy || []).join(", ") : "not touched" })),
     g.crash ? h("div", { class: "crash", text: g.crash + (g.crashDetails && g.crashDetails.length ? "\n" + g.crashDetails.join("\n") : "") }) : null,

@@ -112,7 +112,8 @@ class SandboxReport:
         if deps.get("missing"):
             dep_note += "\n-# Could not get: " + ", ".join(code(x) for x in deps["missing"][:5])
         if g.get("worldJoined") and not g.get("crashDetails"):
-            game_line = f"Started normally and joined a world after {g.get('worldAt', '?')}s" + (
+            joined = f"joined the server {code(g['multiplayer'])}" if g.get("multiplayer") else "joined a world"
+            game_line = f"Started normally and {joined} after {g.get('worldAt', '?')}s" + (
                 f" ({g['backend']})" if g.get("backend") else "") + f" · observed {g.get('observedSeconds') or '?'}s in-game"
         elif g.get("reachedTitle") and not g.get("crashDetails"):
             game_line = f"Started normally (title screen after {g.get('bootSeconds', '?')}s" + (

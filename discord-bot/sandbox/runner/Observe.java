@@ -661,8 +661,19 @@ public final class Observe {
         if (w != null && SEEN.add("env|" + key + "|" + site)) {
             emit("{\"type\":\"env\",\"what\":" + q(key) + ",\"by\":" + q(site) + "}");
         }
-        return w != null ? w : System.getenv(key);
+        if (WINDOWS) {
+            // on "Windows" the Linux variables (DISPLAY, XDG_*, HOME, ...) do not exist - single lookups included
+            if (w != null || key == null) return w;
+            String k = key.toUpperCase(java.util.Locale.ROOT);
+            if (k.equals("PATH")) return WIN_PATH;
+            if (k.equals("PATHEXT")) return WIN_PATHEXT;
+            return null;
+        }
+        return System.getenv(key);
     }
+
+    static final String WIN_PATH = "C:\\Windows\\system32;C:\\Windows;C:\\Windows\\System32\\Wbem;C:\\Program Files\\Java\\jdk-21\\bin";
+    static final String WIN_PATHEXT = ".COM;.EXE;.BAT;.CMD;.VBS;.JS;.MSC";
 
     public static Map<String, String> envMap(String site) {
         Map<String, String> m = new HashMap<>(System.getenv());
@@ -675,8 +686,8 @@ public final class Observe {
                     "PUBLIC", "ALLUSERSPROFILE", "PROGRAMDATA"}) {
                 m.put(k, winEnv(k));
             }
-            m.put("Path", "C:\\Windows\\system32;C:\\Windows;C:\\Windows\\System32\\Wbem;C:\\Program Files\\Java\\jdk-21\\bin");
-            m.put("PATHEXT", ".COM;.EXE;.BAT;.CMD;.VBS;.JS;.MSC");
+            m.put("Path", WIN_PATH);
+            m.put("PATHEXT", WIN_PATHEXT);
         }
         return java.util.Collections.unmodifiableMap(m);
     }
@@ -750,7 +761,7 @@ public final class Observe {
         return p;
     }
 
-    static final Pattern SANDBOX_PROC = Pattern.compile("(?i)(xvfb|python|launch\\.py|glxinfo|xdotool|/sb/|observe)");
+    static final Pattern SANDBOX_PROC = Pattern.compile("(?i)(xvfb|python|launch\\.py|glxinfo|xdotool|/sb/|observe|server\\.jar|mcserver|bundlerRepoDir|--nogui)");
 
     static boolean visibleProcess(ProcessHandle h) {
         String c = h.info().commandLine().orElse(h.info().command().orElse(""));
