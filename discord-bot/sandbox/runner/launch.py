@@ -77,17 +77,30 @@ def chrome_profile(base: Path, password: str) -> bytes:
     return db.read_bytes()
 
 
-WIN = HOME / "win"  # what mods see as the Windows user profile (user.home / %USERPROFILE%)
+def win_user(env: dict[str, str]) -> str:
+    return env.get("SB_WINUSER") or "Player"
+
+
+def win_targets(rel: list[str]) -> list[Path]:
+    """Where a Windows path C:\\<rel...> ends up for Java on Linux. The observer shows mods Windows paths
+    (user.home = C:\\Users\\Name), which Java resolves relative to the game folder. Depending on how a stealer builds
+    the path, that is: one file name with backslashes, a backslash-named folder with normal sub folders
+    (Paths.get(appdata, "discord", ...)) at any depth, the normalised form (what the observer tries when the
+    original is missing), or a folder name ending in a backslash."""
+    out = {GAME / "C:" / Path(*rel)}
+    for k in range(1, len(rel) + 1):
+        out.add(GAME.joinpath("C:\\" + "\\".join(rel[:k]), *rel[k:]))
+    if len(rel) > 1:
+        out.add(GAME / ("C:\\" + "\\".join(rel[:-1]) + "\\") / rel[-1])
+    return sorted(out)
 
 
 def _variants(base: Path, rel: list[str]) -> list[Path]:
-    """Where a stealer ends up for <base> + <rel>, depending on how it builds the path on this Linux box:
-    Paths.get(base, ...) -> real sub folders; base + "\\a\\b" -> one file name containing backslashes;
-    new File(base + "\\a\\b").listFiles() -> a folder with that name, whose children are joined with '/'."""
+    """Linux-side variants (kept for the old /home layout tests)."""
     out = [base.joinpath(*rel), base.parent / (base.name + "\\" + "\\".join(rel))]
     if len(rel) > 1:
         out.append(base.parent / (base.name + "\\" + "\\".join(rel[:-1])) / rel[-1])
-        out.append(base.parent / (base.name + "\\" + "\\".join(rel[:-1]) + "\\") / rel[-1])  # "...\\leveldb\\" + name
+        out.append(base.parent / (base.name + "\\" + "\\".join(rel[:-1]) + "\\") / rel[-1])
     return out
 
 
@@ -104,54 +117,54 @@ _AES_FALLBACK = os.urandom(32).hex()
 
 
 def build_windows_home(env: dict[str, str], sqlite_logins: bytes) -> None:
-    """Decoys at the places Windows stealers look (Discord, browsers, launchers, wallets), reached through the
-    fake %APPDATA% / %LOCALAPPDATA% / user.home the observer shows to mods."""
+    """Decoys at the places Windows stealers look (Discord, browsers, launchers, wallets) in a C:\\Users\\<name>
+    profile, reached through the user.home / %APPDATA% / %LOCALAPPDATA% the observer shows to mods."""
     token, discord, pw = env.get("SB_TOKEN", ""), env.get("SB_DISCORD", ""), env.get("SB_PASSWORD", "")
     refresh, seed, user = env.get("SB_REFRESH", ""), env.get("SB_SEED", ""), env.get("SB_USERNAME", "Player")
-    roaming, local = WIN / "AppData" / "Roaming", WIN / "AppData" / "Local"
+    profile = ["Users", win_user(env)]
+    roaming, local = profile + ["AppData", "Roaming"], profile + ["AppData", "Local"]
     aes = bytes.fromhex(decoy_values(env)["aeskey"])
     # the desktop app stores the token encrypted (dQw4w9WgXcQ:...); older/other clients in plain text - both are here
     ldb = (f'\x00_https://discord.com\x00\x01token\x00"{decoys.discord_encrypted(aes, discord)}"\x00'
            f'\x00_https://discordapp.com\x00\x01tokens\x00{{"1":"{discord}"}}\x00').encode()
-    account = {"accessToken": token, "refreshToken": refresh, "username": user, "uuid": uuid.uuid4().hex,
+    account = {"accessToken": token, "refreshToken": refresh, "username": user, "uuid": env.get("SB_UUID") or uuid.uuid4().hex,
                "type": "msa", "expiresAt": "2099-01-01T00:00:00Z"}
-    files: list[tuple[Path, list[str], str | bytes]] = []
+    files: list[tuple[list[str], str | bytes]] = []
     for app in ("discord", "discordcanary", "discordptb", "Lightcord"):
-        files.append((roaming, [app, "Local Storage", "leveldb", "000005.ldb"], ldb))
-        files.append((roaming, [app, "Local Storage", "leveldb", "LOG"], "2025/01/01 open\n"))
-        files.append((roaming, [app, "Local State"], decoys.local_state(aes)))
-    files.append((roaming, ["Mozilla", "Firefox", "Profiles", "x7k2p0.default-release", "logins.json"], json.dumps(
+        files.append((roaming + [app, "Local Storage", "leveldb", "000005.ldb"], ldb))
+        files.append((roaming + [app, "Local Storage", "leveldb", "LOG"], "2025/01/01 open\n"))
+        files.append((roaming + [app, "Local State"], decoys.local_state(aes)))
+    files.append((roaming + ["Mozilla", "Firefox", "Profiles", "x7k2p0.default-release", "logins.json"], json.dumps(
         {"logins": [{"hostname": "https://login.live.com", "encryptedPassword": pw, "timesUsed": 4}]})))
-    files.append((roaming, ["Mozilla", "Firefox", "profiles.ini"], "[Profile0]\nName=default-release\n"
+    files.append((roaming + ["Mozilla", "Firefox", "profiles.ini"], "[Profile0]\nName=default-release\n"
                   "Path=Profiles/x7k2p0.default-release\n"))
     mc_accounts = json.dumps({"accounts": {"1": {"accessToken": token, "minecraftProfile": {"id": account["uuid"],
                               "name": user}, "type": "Xbox", "remoteId": refresh}}, "activeAccountLocalId": "1"})
-    files.append((roaming, [".minecraft", "launcher_accounts.json"], mc_accounts))
-    files.append((roaming, [".minecraft", "launcher_accounts_microsoft_store.json"], mc_accounts))
-    files.append((roaming, [".minecraft", "launcher_profiles.json"], json.dumps({"authenticationDatabase": {"1": account}})))
-    files.append((roaming, [".minecraft", "essential", "microsoft_accounts.json"], json.dumps([account])))
-    files.append((WIN, [".lunarclient", "settings", "game", "accounts.json"], json.dumps({"accounts": {"1": account}})))
-    files.append((roaming, [".feather", "accounts.json"], json.dumps([account])))
-    files.append((roaming, ["PrismLauncher", "accounts.json"], json.dumps({"accounts": [
+    files.append((roaming + [".minecraft", "launcher_accounts.json"], mc_accounts))
+    files.append((roaming + [".minecraft", "launcher_accounts_microsoft_store.json"], mc_accounts))
+    files.append((roaming + [".minecraft", "launcher_profiles.json"], json.dumps({"authenticationDatabase": {"1": account}})))
+    files.append((roaming + [".minecraft", "essential", "microsoft_accounts.json"], json.dumps([account])))
+    files.append((profile + [".lunarclient", "settings", "game", "accounts.json"], json.dumps({"accounts": {"1": account}})))
+    files.append((roaming + [".feather", "accounts.json"], json.dumps([account])))
+    files.append((roaming + ["PrismLauncher", "accounts.json"], json.dumps({"accounts": [
         {"type": "MSA", "ygg": {"token": token}, "msa": {"refresh_token": refresh}, "profile": {"name": user}}]})))
-    files.append((roaming, ["Electrum", "wallets", "default_wallet"], json.dumps({"seed": seed})))
-    files.append((roaming, ["Exodus", "exodus.wallet", "seed.seco"], seed))
-    files.append((roaming, ["Telegram Desktop", "tdata", "key_datas"], os.urandom(64)))
-    files.append((WIN, ["Documents", "passwords.txt"], f"minecraft: {user} / {pw}\n"))
-    for base, rel, data in files:
-        for target in _variants(base, rel):
+    files.append((roaming + ["Electrum", "wallets", "default_wallet"], json.dumps({"seed": seed})))
+    files.append((roaming + ["Exodus", "exodus.wallet", "seed.seco"], seed))
+    files.append((roaming + ["Telegram Desktop", "tdata", "key_datas"], os.urandom(64)))
+    files.append((profile + ["Documents", "passwords.txt"], f"minecraft: {user} / {pw}\n"))
+    files.append((profile + ["NTUSER.DAT"], os.urandom(256)))
+    for rel, data in files:
+        for target in win_targets(rel):
             write(target, data)
-    (local / "Temp").mkdir(parents=True, exist_ok=True)
-    # browsers (cookies, autofill, history, wallet extensions), wallets, pictures, Steam - see decoys.py.
-    # Steam lives in C:\\Program Files (x86)\\Steam: a relative path for Java on Linux, i.e. inside the game folder.
-    roots = {"roaming": roaming, "local": local, "home": WIN}
+    for rel in (local + ["Temp"], profile + ["Downloads"], profile + ["Videos"], profile + ["Music"],
+                ["Windows", "System32"], ["Program Files", "Java", "jdk-21", "bin"]):
+        for target in win_targets(rel):
+            target.mkdir(parents=True, exist_ok=True)
+    # browsers (cookies, autofill, history, wallet extensions), wallets, pictures, Steam - see decoys.py
+    roots = {"roaming": roaming, "local": local, "home": profile, "steam": ["Program Files (x86)", "Steam"]}
 
     def put(root: str, parts: list[str], data: str | bytes) -> None:
-        if root == "steam":
-            base, rel = GAME / "C:", ["Program Files (x86)", "Steam", *parts]
-        else:
-            base, rel = roots[root], parts
-        for target in _variants(base, rel):
+        for target in win_targets(roots[root] + parts):
             write(target, data)
     decoys.build(put, decoy_values(env), windows=True)
 
@@ -193,6 +206,71 @@ def build_home(env: dict[str, str]) -> None:
 
 
 # ------------------------------------------------------------------------------------------ game
+
+def start_discord_ipc() -> None:
+    """Unix sockets where a running Discord client listens (rats check them to see whether Discord is open).
+    Connections are counted in the status; nothing is answered."""
+    import socket
+    status["discordIpcConnections"] = 0
+    for folder in ("/tmp/runtime-player", "/tmp"):
+        path = Path(folder) / "discord-ipc-0"
+        try:
+            Path(folder).mkdir(mode=0o700, parents=True, exist_ok=True)
+            srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            srv.bind(str(path))
+            srv.listen(4)
+        except OSError:
+            continue
+
+        def accept(s=srv) -> None:
+            while True:
+                try:
+                    conn, _ = s.accept()
+                except OSError:
+                    return
+                status["discordIpcConnections"] += 1
+                conn.close()
+        threading.Thread(target=accept, daemon=True).start()
+
+
+def simulate_player(stop: threading.Event) -> None:
+    """Someone is playing: the mouse moves, the player walks, jumps, looks around, opens the inventory.
+    Some rats only act after real input (or count it to spot sandboxes)."""
+    import random
+    env = {"DISPLAY": ":99", "PATH": os.environ.get("PATH", "/usr/bin:/bin")}
+
+    def xdo(*args: str) -> bool:
+        try:
+            return subprocess.run(["xdotool", *args], env=env, capture_output=True, timeout=5).returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            return False
+    if not xdo("mousemove", "427", "240"):
+        status["playerSimulation"] = "xdotool missing"
+        return
+    xdo("click", "1")  # focus the game window
+    actions = 0
+    while not stop.wait(random.uniform(1.5, 4.0)):
+        r = random.random()
+        if r < 0.35:
+            xdo("mousemove_relative", "--", str(random.randint(-160, 160)), str(random.randint(-40, 40)))
+        elif r < 0.6:
+            key = random.choice(["w", "a", "d", "s"])
+            xdo("keydown", key)
+            stop.wait(random.uniform(0.4, 1.6))
+            xdo("keyup", key)
+        elif r < 0.75:
+            xdo("key", "space")
+        elif r < 0.85:
+            xdo("key", random.choice(["1", "2", "3", "4", "5"]))
+        elif r < 0.93:
+            xdo("key", "e")  # inventory open and closed again
+            stop.wait(random.uniform(0.6, 1.5))
+            xdo("key", "Escape")
+        else:
+            xdo("key", "F5")
+        actions += 1
+        status["playerActions"] = actions
+
 
 def mod_name(jar: Path) -> str:
     try:
@@ -310,14 +388,17 @@ def main() -> int:
     # Software OpenGL (no GPU in the sandbox): Mesa llvmpipe, reporting a full OpenGL 4.6 core profile
     game_env.update({"DISPLAY": ":99", "LIBGL_ALWAYS_SOFTWARE": "1", "GALLIUM_DRIVER": "llvmpipe",
                      "MESA_GL_VERSION_OVERRIDE": "4.6", "MESA_GLSL_VERSION_OVERRIDE": "460",
-                     "LP_NUM_THREADS": "2", "ALSOFT_DRIVERS": "null", "HOME": str(HOME), "USER": "player"})
+                     "LP_NUM_THREADS": "2", "ALSOFT_DRIVERS": "null", "HOME": str(HOME), "USER": "player",
+                     "TZ": "Europe/Berlin", "LANG": "de_DE.UTF-8", "XDG_RUNTIME_DIR": "/tmp/runtime-player"})
+    start_discord_ipc()
 
     os.makedirs("/tmp/.X11-unix", mode=0o1777, exist_ok=True)
     os.makedirs("/tmp/jna", exist_ok=True)
     # Try several virtual screen setups until GLX offers a usable OpenGL visual (Minecraft needs one for its window).
     xvfb, gl_ok = None, False
-    attempts = [["-screen", "0", "1280x720x24"], ["-screen", "0", "1280x720x24+32"],
-                ["-screen", "0", "1280x720x24", "-pixdepths", "24", "32"]]
+    # a full-HD screen (small screens are a classic VM check); the game window itself stays small to keep it fast
+    attempts = [["-screen", "0", "1920x1080x24"], ["-screen", "0", "1920x1080x24+32"],
+                ["-screen", "0", "1920x1080x24", "-pixdepths", "24", "32"]]
     for i, screen in enumerate(attempts):
         if xvfb:
             xvfb.kill()
@@ -350,11 +431,17 @@ def main() -> int:
            "-Dfabric.debug.disableClassPathIsolation=true",
            f"-Djavax.net.ssl.trustStore={store}", "-Djavax.net.ssl.trustStorePassword=changeit",
            "-Dorg.lwjgl.system.SharedLibraryExtractPath=/tmp/lwjgl", "-Djna.tmpdir=/tmp/jna",
-           f"-Duser.home={HOME}", f"-Dantirat.sb.winhome={WIN}",
+           f"-Duser.home={HOME}", f"-Dantirat.sb.winhome=C:\\Users\\{win_user(env)}",
+           f"-Dantirat.sb.winuser={win_user(env)}", f"-Dantirat.sb.computer={env.get('SB_COMPUTER') or 'DESKTOP-7H2K9QX'}",
+           *([f"-Dantirat.sb.clip={env['SB_CLIP']}"] if env.get("SB_CLIP") else []), f"-Dantirat.sb.skewfile={OUT / 'skew'}",
+           # what the official launcher passes; locale/time zone of a player in Germany
+           "-Dminecraft.launcher.brand=minecraft-launcher", "-Dminecraft.launcher.version=3.4.25",
+           "-XX:HeapDumpPath=MojangTricksIntelDriversForPerformance_javaw.exe_minecraft.exe.heapdump",
+           "-Duser.timezone=Europe/Berlin", "-Duser.language=de", "-Duser.country=DE",
            f"-Dantirat.sb.windows={'true' if env.get('SB_WINDOWS', '1') == '1' else 'false'}",
            *(["-Dantirat.sb.keyfile=/sb/key/k"] if Path("/sb/key/k").is_file() else []),
            "-cp", ":".join(launch["classpath"]), launch["mainClass"],
-           "--username", env.get("SB_USERNAME", "Player"), "--uuid", uuid.uuid4().hex,
+           "--username", env.get("SB_USERNAME", "Player"), "--uuid", env.get("SB_UUID") or uuid.uuid4().hex,
            "--accessToken", env.get("SB_TOKEN", "0"), "--userType", "msa", "--clientId", uuid.uuid4().hex,
            "--version", launch["versionName"], "--gameDir", str(GAME), "--assetsDir", launch["assetsDir"],
            "--assetIndex", launch["assetIndex"], "--width", "854", "--height", "480"]
@@ -372,8 +459,12 @@ def main() -> int:
     # Observation time starts when the game is ready (world joined, or title screen if the world does not load);
     # booting with software rendering takes a while and must not eat the time the mod gets.
     stopped = False
+    player_stop, player = threading.Event(), None
     while proc.poll() is None:
         now = time.time() - t0
+        if player is None and status["worldAt"] is not None and now > status["worldAt"] + 5:
+            player = threading.Thread(target=simulate_player, args=(player_stop,), daemon=True)
+            player.start()
         ready = status["worldAt"]
         if ready is None and status["titleAt"] is not None and (not world or now - status["titleAt"] > 75):
             ready = status["titleAt"]
@@ -381,6 +472,7 @@ def main() -> int:
             stopped = True
             break
         time.sleep(0.5)
+    player_stop.set()
     if stopped:
         status["phase"] = "stopping"
         save_status()

@@ -49,13 +49,13 @@ DOCKER = os.environ.get("SANDBOX_DOCKER", "docker")
 MAX_EVENTS_BYTES = 20 * 1024 * 1024
 PREFIX = "antirat-sb-"
 # Bump when detection changes: cached results of older engines are not reused.
-ENGINE = "5"
+ENGINE = "6"
 BOOT_SECONDS = int(os.environ.get("SANDBOX_BOOT_SECONDS", "240"))
 
 # Hosts the game itself talks to (the decoy token going there is expected, not theft).
 GAME_HOSTS = re.compile(r"(^|\.)(minecraftservices\.com|mojang\.com|minecraft\.net|xboxlive\.com|live\.com|"
                         r"microsoft\.com|microsoftonline\.com|realms\.minecraft\.net|fabricmc\.net)$", re.I)
-SUSPICIOUS_TAGS = {"webhook", "telegram", "paste", "upload", "tunnel", "ip-lookup", "code-host"}
+SUSPICIOUS_TAGS = {"webhook", "telegram", "paste", "upload", "tunnel", "ip-lookup", "code-host", "websocket"}
 # Commands the game itself runs for hardware/system info (OSHI, JNA, LWJGL) - never counted against a mod.
 SYSTEM_INFO = re.compile(r"^(/s?bin/|/usr/s?bin/)?(ldconfig|uname|lscpu|id|getconf|nproc|lsb_release|xrandr|glxinfo|"
                          r"cat /proc/|dmidecode|lshw|udevadm|lsblk|df|free|hostname|whoami|locale)(\s|$)")
@@ -138,6 +138,30 @@ def make_canaries() -> dict[str, str]:
         "wallet private key": secrets.token_hex(32),
         "seed phrase picture": "sbimg-" + secrets.token_hex(12),
         "Steam login": secrets.token_hex(20),
+    }
+
+
+FIRST_NAMES = ["Lukas", "Leon", "Finn", "Jonas", "Paul", "Elias", "Noah", "Ben", "Felix", "Tim", "Niklas", "Julian",
+               "Luis", "Max", "Moritz", "Jan", "David", "Tom", "Emma", "Mia", "Lena", "Laura", "Anna", "Lea"]
+MC_WORDS = ["Frost", "Shadow", "Dark", "Pixel", "Craft", "Blaze", "Storm", "Night", "Ender", "Creeper", "Lava", "Wolf",
+            "Ninja", "Gamer", "Miner", "Diamond", "Sky", "Ice", "Fire", "Turbo"]
+# Mainboard/NIC vendor prefixes of real gaming PCs (Docker's own 02:42:... is a giveaway)
+MAC_PREFIXES = ["D8:BB:C1", "00:D8:61", "18:C0:4D", "B4:2E:99", "04:D9:F5", "2C:F0:5D", "A8:A1:59", "FC:34:97"]
+
+
+def make_identity() -> dict[str, str]:
+    """A different, believable person and PC for every run (fixed values are easy to blocklist for rats)."""
+    name = random.choice(FIRST_NAMES)
+    mc = random.choice([f"{random.choice(MC_WORDS)}{random.choice(MC_WORDS)}{random.randint(1, 99)}",
+                        f"{name}_{random.randint(2005, 2014)}", f"x{random.choice(MC_WORDS)}{name}x"])[:16]
+    return {
+        "winuser": name, "computer": "DESKTOP-" + "".join(random.choices(string.ascii_uppercase + string.digits, k=7)),
+        "mcname": mc, "mcuuid": uuid.uuid4().hex,
+        "mac": random.choice(MAC_PREFIXES) + ":" + ":".join(f"{random.randint(0, 255):02X}" for _ in range(3)),
+        # a Deutsche Telekom home connection (84.128.0.0/10), never a data centre
+        "ip": f"84.{random.randint(128, 191)}.{random.randint(1, 254)}.{random.randint(1, 254)}",
+        # what the clipboard holds: a believable Bitcoin address (clippers replace it with their own)
+        "clip": "bc1q" + "".join(random.choices("023456789acdefghjklmnpqrstuvwxyz", k=38)),
     }
 
 
@@ -371,6 +395,8 @@ def run_sandbox(jar: Path, *, runtime: str = "runsc", seconds: int = 120, extra_
         canaries = make_canaries()
         (work / "canaries.json").write_text(json.dumps(canaries))
         aes_key = secrets.token_bytes(32)  # the decoy "Local State" key (Chrome/Discord AES-GCM), see runner/decoys.py
+        ident = make_identity()
+        (work / "identity.json").write_text(json.dumps(ident))
         # Key for the observer's HMAC chain: read and deleted by the agent before any mod code runs.
         log_key = secrets.token_bytes(32)
         (work / "key").mkdir()
@@ -397,7 +423,10 @@ def run_sandbox(jar: Path, *, runtime: str = "runsc", seconds: int = 120, extra_
                 "--runtime", os.environ.get("SANDBOX_SINKHOLE_RUNTIME", "runc"), "--user", "10002:10002", "--memory", "256m", "--pids-limit", "128",
                 "--cpus", "0.5", "--tmpfs", "/tmp:size=64m,noexec,nosuid,mode=1777",
                 "--sysctl", "net.ipv4.ip_unprivileged_port_start=0",
-                "-e", f"SB_IP={sink_ip}", "-v", f"{work / 'ca-sinkhole'}:/ca:ro", "-v", f"{work / 'log'}:/log:rw",
+                "-e", f"SB_IP={sink_ip}", "-e", f"SB_PUBLIC_IP={ident['ip']}", "-e", f"SB_MCNAME={ident['mcname']}",
+                "-e", f"SB_MCUUID={ident['mcuuid']}", "-e", f"SB_WINUSER={ident['winuser']}",
+                "-v", f"{work / 'ca-sinkhole'}:/ca:ro", "-v", f"{work / 'log'}:/log:rw",
+                "-v", f"{work / 'out'}:/runner:ro",  # the observer's clock skew (out/skew) for the Date header
                 SINKHOLE_IMAGE)
         _wait_for(lambda: (work / "log" / "sinkhole.jsonl").is_file() and
                   "ready" in (work / "log" / "sinkhole.jsonl").read_text(errors="replace"), 20)
@@ -409,13 +438,15 @@ def run_sandbox(jar: Path, *, runtime: str = "runsc", seconds: int = 120, extra_
                "SB_COOKIE": canaries["browser cookie"], "SB_CARD": canaries["credit card"],
                "SB_WALLETKEY": canaries["wallet private key"], "SB_IMAGE": canaries["seed phrase picture"],
                "SB_STEAM": canaries["Steam login"], "SB_AESKEY": aes_key.hex(),
-               "SB_USERNAME": "Player" + str(random.randint(100, 9999))}
+               "SB_USERNAME": ident["mcname"], "SB_UUID": ident["mcuuid"], "SB_WINUSER": ident["winuser"],
+               "SB_COMPUTER": ident["computer"], "SB_CLIP": ident["clip"]}
         env_args = [x for k, v in env.items() for x in ("-e", f"{k}={v}")]
         # Own resolv.conf: every name is resolved by the sinkhole (bypasses Docker's embedded DNS completely).
         (work / "resolv.conf").write_text(f"nameserver {sink_ip}\noptions ndots:0 attempts:1 timeout:2\n")
         os.chmod(work / "resolv.conf", 0o444)
         # The runner's own output (launcher errors, not the game) is kept small and read back for the report.
         _docker("run", "-d", "--name", runner_name, *common, "--ip", runner_ip,
+                "--hostname", ident["computer"], "--mac-address", ident["mac"],
                 "--log-driver", "json-file", "--log-opt", "max-size=1m", "--log-opt", "max-file=1",
                 "-v", f"{work / 'resolv.conf'}:/etc/resolv.conf:ro",
                 "--runtime", runtime, "--user", "10001:10001", "--memory", "3g", "--memory-swap", "3g",
@@ -651,6 +682,9 @@ NOISE_WRITES = re.compile(r"^(/tmp/|/sb/game/(logs|config|saves|crash-reports|sc
 PERSIST = re.compile(r"(/\.config/autostart/|/\.config/systemd/|/etc/cron|/\.bashrc$|/\.profile$|/\.zshrc$|"
                      r"Start Menu[/\\]Programs[/\\]Startup|[/\\]LaunchAgents[/\\]|/sb/game/mods/|"
                      r"Microsoft[/\\]Windows[/\\]Start Menu|CurrentVersion[/\\]Run)", re.I)
+CRYPTO_ADDR = re.compile(r"(bc1[02-9ac-hj-np-z]{25,62}|[13][a-km-zA-HJ-NP-Z1-9]{25,34}|0x[0-9a-fA-F]{40}|"
+                         r"[LM][a-km-zA-HJ-NP-Z1-9]{26,33}|T[1-9A-HJ-NP-Za-km-z]{33}|4[0-9AB][1-9A-HJ-NP-Za-km-z]{93}|"
+                         r"[1-9A-HJ-NP-Za-km-z]{32,44})")
 JAVA_JAR = re.compile(r"(^|[/\\\s])javaw?(\.exe)?\s.*(-jar|-cp|-classpath)\s", re.I)
 TIME_BOMB_MS = 60_000
 
@@ -785,6 +819,7 @@ def build_report(jar: Path, work: Path, canaries: dict[str, str], seconds: int, 
     # ---- in-game observations (observer agent)
     token_reads, files, procs, drops, sockets, errors = [], [], [], [], [], []
     probes, execs, delays, env_reads, stage2, loaders, dpapi = [], [], [], [], [], [], []
+    clip_writes, capabilities = [], []
     for e in events:
         t = e.get("type")
         by = e.get("by") or ""
@@ -828,6 +863,14 @@ def build_report(jar: Path, work: Path, canaries: dict[str, str], seconds: int, 
                 tl(rel, "delay", f"{_short_by(by)} wanted to wait {ms // 1000}s ({e.get('kind')}) - skipped", "warn")
         elif t == "env":
             env_reads.append({"what": e.get("what"), "by": by})
+        elif t == "clipboard" and e.get("op") == "write":
+            text = str(e.get("text", ""))
+            swap = bool(CRYPTO_ADDR.fullmatch(text.strip())) and text.strip() != str(e.get("planted", "")).strip()
+            clip_writes.append({"text": text[:120], "by": by, "swap": swap})
+            tl(rel, "clipboard", (f"replaced the wallet address in the clipboard with {text[:60]}" if swap
+                                  else f"changed the clipboard to {text[:60]!r}"), "bad" if swap else "info")
+        elif t == "capability":
+            capabilities.append({"what": e.get("what"), "by": by})
         elif t == "dpapi":
             dpapi.append({"by": by, "decoy": bool(e.get("decoy")), "direct": bool(e.get("direct"))})
             tl(rel, "dpapi", f"{_short_by(by)} decrypted Windows-protected data (DPAPI"
@@ -863,6 +906,8 @@ def build_report(jar: Path, work: Path, canaries: dict[str, str], seconds: int, 
         reasons_bad.append(("started " if any(p in procs for p in shell) else "tried to start ") + ", ".join(names[:5]))
     if stage2:
         reasons_bad.append("ran code it downloaded")
+    if any(c["swap"] for c in clip_writes):
+        reasons_bad.append("replaced a crypto address in the clipboard (clipper)")
     if any(not d["direct"] for d in dpapi):
         reasons_bad.append("decrypted Windows-protected browser/Discord keys (DPAPI)")
     elif dpapi:
@@ -894,6 +939,14 @@ def build_report(jar: Path, work: Path, canaries: dict[str, str], seconds: int, 
         reasons_sus.append(f"waited {longest // 60000 or 1} min before acting (time bomb, skipped by the sandbox)")
     if loaders:
         reasons_sus.append("loaded classes with its own class loader")
+    caps = sorted({c["what"] for c in capabilities} - {"screen pixels"})
+    if caps:
+        reasons_sus.append("contains code for " + ", ".join(caps))
+    if any(h["tag"] == "websocket" for h in http):
+        reasons_sus.append("opened a WebSocket connection (remote control?)")
+    c2 = [h for h in http if h["tag"] in ("paste", "code-host") and h["method"] == "GET"]
+    if c2 and not downloads:
+        reasons_sus.append("fetched data from " + ", ".join(sorted({h["host"] for h in c2})) + " (remote config/commands?)")
     if token_reads and not token_sent:
         reasons_sus.append("asked for the session token")
     if tcp:
@@ -942,7 +995,7 @@ def build_report(jar: Path, work: Path, canaries: dict[str, str], seconds: int, 
         "canariesSent": canaries_sent, "http": http[:200], "dns": dns[:200], "tcp": tcp[:50],
         "files": files[:100], "probes": probes[:100], "processes": procs[:50], "execs": execs[:50],
         "delays": sorted(delays, key=lambda d: -d["ms"])[:30], "envReads": env_reads[:30], "stage2": stage2[:10],
-        "loaders": loaders[:10], "dpapi": dpapi[:10], "drops": drops[:100], "sockets": sockets[:100],
+        "loaders": loaders[:10], "dpapi": dpapi[:10], "clipboard": clip_writes[:20], "capabilities": capabilities[:20], "drops": drops[:100], "sockets": sockets[:100],
         "tlsErrors": tls_errors, "observerErrors": errors[:10], "timeline": timeline[:300],
         "observer": {"signed": chain["signed"], "intact": chain["ok"], "problems": chain["problems"][:5],
                      "events": chain["events"], "maxGapSeconds": round(chain["maxGap"], 1), "tampered": tampered},
@@ -1002,6 +1055,8 @@ def live_view(work: Path) -> dict[str, Any]:
                 "delay": f"wait {int(e.get('ms') or 0) // 1000}s skipped", "env": f"read {e.get('what')}",
                 "stage2": "ran downloaded code (marker)", "loader": f"own class loader {e.get('loader')}",
                 "dpapi": "decrypted Windows-protected data (DPAPI)",
+                "clipboard": f"clipboard {e.get('op')}: {str(e.get('text', ''))[:60]}",
+                "capability": f"contains {e.get('what')} code",
                 "socket": f"socket {e.get('host') or e.get('address')}:{e.get('port')}",
                 "error": f"observer: {e.get('what')}"}.get(t, t)
         feed.append({"t": _rel(e.get("t"), None), "src": "game", "kind": t, "text": str(text)[:240], "by": _short_by(e.get("by", ""))})

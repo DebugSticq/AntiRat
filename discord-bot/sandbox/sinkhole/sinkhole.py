@@ -38,7 +38,29 @@ HTTPS_PORTS = [int(p) for p in os.environ.get("SB_HTTPS_PORTS", "443,8443,2053,2
 TCP_PORTS = [int(p) for p in os.environ.get("SB_TCP_PORTS", "21,25,465,587,1337,4444,5555,6667,7777,9001,9999").split(",") if p]
 MAX_BODY = 2 * 1024 * 1024
 MAX_LOG_BYTES = 50 * 1024 * 1024
-FAKE_IP = "203.0.113.7"  # TEST-NET-3, never routable
+# The "public IP" of the fake PC: a Deutsche Telekom home line (set per run by the orchestrator)
+FAKE_IP = os.environ.get("SB_PUBLIC_IP", "84.163.112.57")
+MC_NAME = os.environ.get("SB_MCNAME", "SandboxPlayer")
+MC_UUID = os.environ.get("SB_MCUUID", uuid.uuid4().hex)
+SKEW_FILE = os.environ.get("SB_SKEW_FILE", "/runner/skew")
+GEO = {"country": "Germany", "countryCode": "DE", "region": "BY", "regionName": "Bavaria", "city": "Munich",
+       "zip": "80331", "lat": 48.1374, "lon": 11.5755, "timezone": "Europe/Berlin", "isp": "Deutsche Telekom AG",
+       "org": "Deutsche Telekom AG", "as": "AS3320 Deutsche Telekom AG"}
+
+
+def skew_seconds() -> float:
+    """Time the observer skipped in the mod (capped sleeps). Server clocks jump by the same amount, so a rat that
+    compares the Date header before and after a long wait sees the wait as real."""
+    try:
+        with open(SKEW_FILE) as f:
+            return int(f.read().strip() or 0) / 1000
+    except (OSError, ValueError):
+        return 0.0
+
+
+def http_date() -> str:
+    from email.utils import formatdate
+    return formatdate(time.time() + skew_seconds(), usegmt=True)
 
 _log_file = None
 _log_bytes = 0
@@ -177,7 +199,9 @@ TAGS = [
     (r"(^|\.)(transfer\.sh|gofile\.io|file\.io|catbox\.moe|anonfiles\.\w+|filebin\.net|0x0\.st|bashupload\.com|"
      r"uguu\.se|pixeldrain\.com|temp\.sh)$", r"", "upload"),
     (r"(^|\.)(api\.ipify\.org|ipify\.org|ip-api\.com|ipinfo\.io|icanhazip\.com|checkip\.amazonaws\.com|ifconfig\.me|"
-     r"myexternalip\.com|ipapi\.co|api\.myip\.com|wtfismyip\.com)$", r"", "ip-lookup"),
+     r"myexternalip\.com|ipapi\.co|api\.myip\.com|wtfismyip\.com|ipwho\.is|ipwhois\.app|freeipapi\.com|ip\.sb|"
+     r"ident\.me|api64\.ipify\.org|geolocation-db\.com|extreme-ip-lookup\.com|ipgeolocation\.io|ip2location\.io|"
+     r"ipdata\.co|ipregistry\.co|db-ip\.com|iplocation\.net|myip\.wtf|ip\.seeip\.org)$", r"", "ip-lookup"),
     (r"(^|\.)(ngrok\.io|ngrok-free\.app|trycloudflare\.com|serveo\.net|localhost\.run|loca\.lt)$", r"", "tunnel"),
     (r"(^|\.)(raw\.githubusercontent\.com|gist\.githubusercontent\.com|github\.com|gitlab\.com|bitbucket\.org)$", r"",
      "code-host"),
@@ -256,6 +280,58 @@ def api_response(host: str, path: str) -> tuple[int, str, bytes] | None:
     return None
 
 
+def ip_lookup(host: str, path: str) -> tuple[int, str, bytes]:
+    """Answers in each service's own format, always a home line in Germany - never "hosting"/"proxy"
+    (rats check these fields to spot sandboxes, VPNs and servers)."""
+    ip, g = FAKE_IP, GEO
+    rdns = "p" + "".join(f"{int(x):02x}" for x in ip.split(".")) + ".dip0.t-ipconnect.de"
+    j = lambda d: (200, "application/json", json.dumps(d).encode())  # noqa: E731
+    if "ip-api.com" in host:
+        return j({"status": "success", "query": ip, **g, "reverse": rdns, "mobile": False, "proxy": False, "hosting": False})
+    if "ipinfo.io" in host:
+        return j({"ip": ip, "hostname": rdns, "city": g["city"], "region": g["regionName"], "country": "DE",
+                  "loc": f"{g['lat']},{g['lon']}", "org": g["as"], "postal": g["zip"], "timezone": g["timezone"]})
+    if "ipapi.co" in host:
+        return j({"ip": ip, "city": g["city"], "region": g["regionName"], "country": "DE", "country_name": "Germany",
+                  "postal": g["zip"], "latitude": g["lat"], "longitude": g["lon"], "timezone": g["timezone"],
+                  "asn": "AS3320", "org": g["isp"]})
+    if "ipwho" in host:
+        return j({"ip": ip, "success": True, "type": "IPv4", "country": "Germany", "country_code": "DE",
+                  "region": g["regionName"], "city": g["city"], "latitude": g["lat"], "longitude": g["lon"],
+                  "connection": {"asn": 3320, "org": g["isp"], "isp": g["isp"], "domain": "telekom.de"},
+                  "security": {"anonymous": False, "proxy": False, "vpn": False, "tor": False, "hosting": False}})
+    if "json" in path or host in ("api.myip.com", "freeipapi.com", "ip.seeip.org", "geolocation-db.com"):
+        return j({"ip": ip, "ipAddress": ip, "IPv4": ip, "country": "Germany", "cc": "DE", "countryCode": "DE",
+                  "city": g["city"], "isProxy": False})
+    return 200, "text/plain", (ip + "\n").encode()
+
+
+def websocket_accept(key: str) -> str:
+    import hashlib
+    return base64.b64encode(hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()).decode()
+
+
+async def read_ws_frames(reader: asyncio.StreamReader, limit: int = 256 * 1024) -> bytes:
+    """Unmasked payloads of the client's WebSocket frames (so stolen decoys in them are found)."""
+    out = b""
+    try:
+        while len(out) < limit:
+            head = await asyncio.wait_for(reader.readexactly(2), 20)
+            n = head[1] & 0x7F
+            if n == 126:
+                n = struct.unpack(">H", await reader.readexactly(2))[0]
+            elif n == 127:
+                n = struct.unpack(">Q", await reader.readexactly(8))[0]
+            mask = await reader.readexactly(4) if head[1] & 0x80 else b"\0\0\0\0"
+            data = await reader.readexactly(min(n, limit))
+            out += bytes(b ^ mask[i % 4] for i, b in enumerate(data)) + b"\n"
+            if head[0] & 0x0F == 0x8:  # close
+                break
+    except Exception:
+        pass
+    return out
+
+
 def fake_response(method: str, host: str, path: str, tag: str) -> tuple[int, str, bytes]:
     api = None if tag == "webhook" else api_response(host, path)
     if api:
@@ -271,13 +347,7 @@ def fake_response(method: str, host: str, path: str, tag: str) -> tuple[int, str
     if tag == "telegram":
         return 200, "application/json", b'{"ok":true,"result":{"message_id":1,"date":0}}'
     if tag == "ip-lookup":
-        if "ip-api.com" in host or "ipapi.co" in host or "ipinfo.io" in host:
-            return 200, "application/json", json.dumps({"status": "success", "query": FAKE_IP, "ip": FAKE_IP,
-                                                        "country": "Germany", "countryCode": "DE", "city": "Berlin",
-                                                        "isp": "Example ISP"}).encode()
-        if "json" in (path or ""):
-            return 200, "application/json", json.dumps({"ip": FAKE_IP}).encode()
-        return 200, "text/plain", FAKE_IP.encode()
+        return ip_lookup(host, path or "")
     if tag == "mojang":
         if host.startswith("discovery") and "minecraftservices.com" in host:
             # authlib's own "offline" answer (DiscoveryResponse.offline()): the game behaves as if Mojang's services
@@ -287,11 +357,21 @@ def fake_response(method: str, host: str, path: str, tag: str) -> tuple[int, str
                 "environment": "offline", "product": "minecraft",
                 "discovery": {"product": "offline", "authentication": empty, "session": empty, "player": empty,
                               "profiles": empty, "telemetry": empty}}).encode()
-        if "/minecraft/profile" in (path or ""):
-            return 200, "application/json", json.dumps({"id": uuid.uuid4().hex, "name": "SandboxPlayer",
-                                                        "skins": [], "capes": []}).encode()
-        if "/session/minecraft/join" in (path or ""):
+        p = path or ""
+        if "/minecraft/profile" in p:
+            return 200, "application/json", json.dumps({"id": MC_UUID, "name": MC_NAME, "skins": [
+                {"id": str(uuid.uuid4()), "state": "ACTIVE", "variant": "CLASSIC",
+                 "url": "http://textures.minecraft.net/texture/" + uuid.uuid4().hex}], "capes": []}).encode()
+        if "/entitlements" in p:
+            return 200, "application/json", json.dumps({"items": [{"name": "product_minecraft", "signature": "eyJ0"},
+                                                                  {"name": "game_minecraft", "signature": "eyJ0"}],
+                                                        "signature": "eyJ0", "keyId": "1"}).encode()
+        if "/session/minecraft/join" in p:
             return 204, "text/plain", b""
+        if "/session/minecraft/hasJoined" in p or "/session/minecraft/profile/" in p:
+            return 200, "application/json", json.dumps({"id": MC_UUID, "name": MC_NAME, "properties": []}).encode()
+        if re.search(r"/users/profiles/minecraft/", p):
+            return 200, "application/json", json.dumps({"id": MC_UUID, "name": MC_NAME}).encode()
         return 200, "application/json", b"{}"
     return 200, "application/json", b'{"ok":true}'
 
@@ -347,6 +427,15 @@ def make_http_handler(scheme: str, port: int):
                     if m:
                         host, path = m.group(1).split(":")[0].lower(), m.group(2) or "/"
                 tag = tag_for(host, path)
+                if headers.get("upgrade", "").lower() == "websocket" and headers.get("sec-websocket-key"):
+                    writer.write(("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                                  f"Sec-WebSocket-Accept: {websocket_accept(headers['sec-websocket-key'])}\r\n\r\n").encode())
+                    await writer.drain()
+                    frames = await read_ws_frames(reader)
+                    log({"type": "http", "scheme": scheme, "port": port, "method": "WEBSOCKET", "host": host,
+                         "path": path[:2000], "sni": sni, "headers": {}, "bodyLen": len(frames),
+                         "body": base64.b64encode(frames).decode(), "tag": "websocket", "peer": peer[0] if peer else ""})
+                    break
                 interesting = {k: v for k, v in headers.items() if k in (
                     "user-agent", "content-type", "authorization", "cookie", "x-api-key", "x-auth-token",
                     "x-minecraft-token", "x-token")}
@@ -356,8 +445,8 @@ def make_http_handler(scheme: str, port: int):
                      "peer": peer[0] if peer else ""})
                 status, ctype, payload = fake_response(method, host, path, tag)
                 reason = {200: "OK", 204: "No Content", 404: "Not Found"}.get(status, "OK")
-                writer.write((f"HTTP/1.1 {status} {reason}\r\nContent-Type: {ctype}\r\nContent-Length: {len(payload)}\r\n"
-                              f"Connection: keep-alive\r\nServer: nginx\r\n\r\n").encode() + payload)
+                writer.write((f"HTTP/1.1 {status} {reason}\r\nDate: {http_date()}\r\nContent-Type: {ctype}\r\n"
+                              f"Content-Length: {len(payload)}\r\nConnection: keep-alive\r\nServer: nginx\r\n\r\n").encode() + payload)
                 await writer.drain()
                 if headers.get("connection", "").lower() == "close":
                     break

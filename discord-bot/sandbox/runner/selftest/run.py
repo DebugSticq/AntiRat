@@ -35,11 +35,17 @@ def main() -> int:
     evs = [json.loads(l) for l in lines]
     types = {e["type"] for e in evs}
     problems = []
-    for want in ("start", "delay", "env", "probe", "exec", "stage2", "loader", "dpapi", "end"):
+    for want in ("start", "delay", "env", "probe", "exec", "stage2", "loader", "dpapi", "clipboard", "end"):
         if want not in types:
             problems.append(f"no '{want}' event")
     if "virtual elapsed s=900" not in out.stdout:
         problems.append("clock skew not applied")
+    for want, why in (("agent visible=false", "agent arguments visible"), ("sb property=null in props=false", "sandbox properties visible"),
+                      ("cores>=16=true", "CPU cores not spoofed"), ("linux env=false", "Linux environment visible"),
+                      ("dockerenv=false pipe=true", "container files / Discord pipe"), ("cgroup=0::/", "cgroup not faked"),
+                      ("clipboard=true", "clipboard not emulated")):
+        if want not in out.stdout:
+            problems.append(why)
     if "dpapi=[7, 7, 7]" not in out.stdout:
         problems.append("DPAPI emulation not applied")
     if "trailing listFiles=1" not in out.stdout:

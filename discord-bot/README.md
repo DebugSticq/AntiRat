@@ -149,6 +149,18 @@ Rats try not to be seen. The sandbox counters the usual tricks:
   answers JNA's `Crypt32Util.cryptUnprotectData` for these files with the decoy key, so a stealer's decryption works -
   and the DPAPI call itself is reported (no normal mod unwraps browser keys). The sinkhole also answers the Discord,
   Roblox and Steam APIs stealers use to check stolen accounts.
+* **No sandbox traces.** Mods see a believable PC that changes every run: a `DESKTOP-XXXXXXX` host name, a real
+  NIC vendor MAC, a random Windows user with a real `C:\Users\<name>` profile (Windows paths work with every file
+  API), a Minecraft name, 16 CPU cores, an NVIDIA GPU instead of llvmpipe (OpenGL and OSHI), a 1920x1080 screen,
+  German time zone and locale, the official launcher's JVM flags. Hidden from mods: the agent and sandbox arguments,
+  `antirat.*` properties, Linux environment variables, `/.dockerenv`, container cgroups, the sandbox processes and
+  its parent process. IP lookups answer with a German home connection (`hosting: false`), the Mojang/Minecraft
+  profile APIs with the account's name, and every server clock jumps forward with the skipped time bombs.
+* **A player is playing.** After joining the world the mouse moves and the player walks, jumps, switches slots and
+  opens the inventory; a Discord client seems to be running (IPC socket / named pipe).
+* **Clippers, screenshots, remote control.** The clipboard holds a Bitcoin address; a mod that swaps it for another
+  address is reported as a clipper. Code that takes screenshots or uses a webcam, WebSocket connections and
+  downloads from paste/code sites (remote config or commands) are reported too.
 * **Looking counts too.** `exists`, `listFiles`, `Files.readAllBytes` and friends are logged even when the file is
   missing, so a mod searching for the Discord token store is reported although it found nothing.
 * **Failed program starts.** `powershell.exe`, `cmd.exe` or `java -jar` attempts are reported even though they fail

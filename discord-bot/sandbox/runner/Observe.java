@@ -70,6 +70,12 @@ public final class Observe {
     private static final String HOME = System.getProperty("user.home", "/home/player");
     static final boolean WINDOWS = Boolean.parseBoolean(System.getProperty("antirat.sb.windows", "true"));
     static final String WIN_HOME = System.getProperty("antirat.sb.winhome", HOME + "/win");
+    static final String WIN_USER = System.getProperty("antirat.sb.winuser", "Player");
+    static final String COMPUTER = System.getProperty("antirat.sb.computer", "DESKTOP-7H2K9QX");
+    static final Path SKEW_FILE = Path.of(System.getProperty("antirat.sb.skewfile", "/sb/out/skew"));
+    /** What the clipboard holds for mods: a crypto address. A clipper replaces it with its own. */
+    static volatile String clip = System.getProperty("antirat.sb.clip", "bc1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh");
+    static final String WIN_MC = WIN_HOME + "\\AppData\\Roaming\\.minecraft";
     /** Longest real wait a mod gets (ms); everything above is skipped and added to the mod's clock. */
     static final long CAP = Long.getLong("antirat.sb.sleepcap", 1000L);
     static final long REPORT_DELAY = 3000L;
@@ -356,6 +362,46 @@ public final class Observe {
         CALLS.put(cu + "([B[BILcom/sun/jna/platform/win32/WinCrypt$CRYPTPROTECT_PROMPTSTRUCT;)[B", "dpapi");
         DESC_OVERRIDE.put(cu + "([B[BILcom/sun/jna/platform/win32/WinCrypt$CRYPTPROTECT_PROMPTSTRUCT;)[B",
                 "([B[BILjava/lang/Object;Ljava/lang/String;)[B");
+        // sandbox traces: JVM arguments, system properties, process list
+        CALLS.put("java/lang/management/RuntimeMXBean.getInputArguments()Ljava/util/List;", "inputArgs");
+        CALLS.put("java/lang/System.getProperties()Ljava/util/Properties;", "props");
+        CALLS.put("java/lang/ProcessHandle.allProcesses()Ljava/util/stream/Stream;", "allProcesses");
+        CALLS.put("java/lang/ProcessHandle.parent()Ljava/util/Optional;", "parentProcess");
+        CALLS.put("java/lang/ProcessHandle$Info.command()Ljava/util/Optional;", "infoCommand");
+        CALLS.put("java/lang/ProcessHandle$Info.commandLine()Ljava/util/Optional;", "infoCommandLine");
+        CALLS.put("java/lang/ProcessHandle$Info.arguments()Ljava/util/Optional;", "infoArguments");
+        // hardware: CPU cores, GPU strings (llvmpipe gives a VM away), OSHI hardware info
+        CALLS.put("java/lang/Runtime.availableProcessors()I", "cores");
+        for (String gl : new String[]{"org/lwjgl/opengl/GL11", "org/lwjgl/opengl/GL11C"}) {
+            CALLS.put(gl + ".glGetString(I)Ljava/lang/String;", "glString");
+        }
+        for (String m : new String[]{"getRenderer", "getVendor", "getOpenGLVersion"}) {
+            CALLS.put("com/mojang/blaze3d/platform/GlUtil." + m + "()Ljava/lang/String;", "gl_" + m);
+        }
+        String obj = "(Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/String;";
+        for (String[] o : new String[][]{
+                {"oshi/hardware/CentralProcessor$ProcessorIdentifier.getName", "oshiCpu"},
+                {"oshi/hardware/ComputerSystem.getManufacturer", "oshiMaker"},
+                {"oshi/hardware/ComputerSystem.getModel", "oshiModel"},
+                {"oshi/hardware/Baseboard.getManufacturer", "oshiMaker"},
+                {"oshi/hardware/Baseboard.getModel", "oshiModel"},
+                {"oshi/hardware/GraphicsCard.getName", "oshiGpu"},
+                {"oshi/hardware/GraphicsCard.getVendor", "oshiGpuVendor"},
+                {"oshi/software/os/OperatingSystem.getFamily", "oshiOs"},
+                {"oshi/software/os/OperatingSystem.getManufacturer", "oshiOsMaker"}}) {
+            CALLS.put(o[0] + "()Ljava/lang/String;", o[1]);
+            DESC_OVERRIDE.put(o[0] + "()Ljava/lang/String;", obj);
+        }
+        // clipboard (crypto clippers): reads see a wallet address, writes are recorded
+        CALLS.put("java/awt/Toolkit.getSystemClipboard()Ljava/awt/datatransfer/Clipboard;", "systemClipboard");
+        CALLS.put("org/lwjgl/glfw/GLFW.glfwGetClipboardString(J)Ljava/lang/String;", "glfwGetClipboard");
+        CALLS.put("org/lwjgl/glfw/GLFW.glfwSetClipboardString(JLjava/lang/CharSequence;)V", "glfwSetClipboard");
+        CALLS.put("org/lwjgl/glfw/GLFW.glfwSetClipboardString(JLjava/nio/ByteBuffer;)V", "glfwSetClipboard");
+        CALLS.put("net/minecraft/client/KeyboardHandler.getClipboard()Ljava/lang/String;", "mcGetClipboard");
+        DESC_OVERRIDE.put("net/minecraft/client/KeyboardHandler.getClipboard()Ljava/lang/String;", obj);
+        CALLS.put("net/minecraft/client/KeyboardHandler.setClipboard(Ljava/lang/String;)V", "mcSetClipboard");
+        DESC_OVERRIDE.put("net/minecraft/client/KeyboardHandler.setClipboard(Ljava/lang/String;)V",
+                "(Ljava/lang/Object;Ljava/lang/String;Ljava/lang/String;)V");
         // file probes
         for (String m : new String[]{"exists", "isDirectory", "isFile", "canRead"}) CALLS.put("java/io/File." + m + "()Z", "f_" + m);
         CALLS.put("java/io/File.list()[Ljava/lang/String;", "f_list");
@@ -430,6 +476,13 @@ public final class Observe {
                                         && mn.contains("Unprotect") && SEEN.add("dpapiref|" + site)) {
                                     emit("{\"type\":\"dpapi\",\"direct\":true,\"by\":" + q(site) + "}");
                                 }
+                                String capability = owner.equals("net/minecraft/client/Screenshot") ? "screenshot"
+                                        : owner.equals("java/awt/Robot") && mn.equals("createScreenCapture") ? "screenshot"
+                                        : mn.equals("glReadPixels") && owner.startsWith("org/lwjgl/opengl/") ? "screen pixels"
+                                        : owner.startsWith("com/github/sarxos/webcam") ? "webcam" : null;
+                                if (capability != null && SEEN.add("cap|" + capability + "|" + site)) {
+                                    emit("{\"type\":\"capability\",\"what\":" + q(capability) + ",\"by\":" + q(site) + "}");
+                                }
                                 if (wrapper == null || op == Opcodes.INVOKESPECIAL) {
                                     super.visitMethodInsn(op, owner, mn, md, itf);
                                     return;
@@ -480,6 +533,10 @@ public final class Observe {
             emit("{\"type\":\"delay\",\"kind\":" + q(kind) + ",\"ms\":" + ms + ",\"by\":" + q(site) + "}");
         }
         skewMs += ms - CAP;
+        try { // the sinkhole uses it for the Date header, so "compare with server time" checks see the same jump
+            Files.writeString(SKEW_FILE, Long.toString(skewMs));
+        } catch (Exception ignored) {
+        }
         return CAP;
     }
 
@@ -546,8 +603,14 @@ public final class Observe {
         return switch (key) {
             case "os.name" -> "Windows 10";
             case "os.version" -> "10.0";
+            case "os.arch" -> "amd64";
             case "user.home" -> WIN_HOME;
-            case "user.name" -> "Player";
+            case "user.name" -> WIN_USER;
+            case "user.dir" -> WIN_MC;
+            case "java.home" -> "C:\\Program Files\\Java\\jdk-21";
+            case "java.io.tmpdir" -> WIN_HOME + "\\AppData\\Local\\Temp\\";
+            case "sun.desktop" -> "windows";
+            case "sun.java.command", "java.class.path", "java.library.path", "jdk.module.path" -> winPaths(System.getProperty(key));
             default -> null;
         };
     }
@@ -555,14 +618,19 @@ public final class Observe {
     static String winEnv(String key) {
         if (!WINDOWS || key == null) return null;
         return switch (key.toUpperCase(java.util.Locale.ROOT)) {
-            case "APPDATA" -> WIN_HOME + "/AppData/Roaming";
-            case "LOCALAPPDATA" -> WIN_HOME + "/AppData/Local";
-            case "USERPROFILE", "HOMEPATH" -> WIN_HOME;
+            case "APPDATA" -> WIN_HOME + "\\AppData\\Roaming";
+            case "LOCALAPPDATA" -> WIN_HOME + "\\AppData\\Local";
+            case "USERPROFILE" -> WIN_HOME;
+            case "HOMEPATH" -> WIN_HOME.substring(2);
             case "HOMEDRIVE", "SYSTEMDRIVE" -> "C:";
-            case "USERNAME" -> "Player";
-            case "COMPUTERNAME", "USERDOMAIN" -> "DESKTOP-7H2K9QX";
+            case "USERNAME" -> WIN_USER;
+            case "COMPUTERNAME", "USERDOMAIN", "LOGONSERVER" -> COMPUTER;
             case "OS" -> "Windows_NT";
-            case "TEMP", "TMP" -> WIN_HOME + "/AppData/Local/Temp";
+            case "NUMBER_OF_PROCESSORS" -> "16";
+            case "PROCESSOR_IDENTIFIER" -> "AMD64 Family 25 Model 33 Stepping 0, AuthenticAMD";
+            case "PUBLIC" -> "C:\\Users\\Public";
+            case "ALLUSERSPROFILE", "PROGRAMDATA" -> "C:\\ProgramData";
+            case "TEMP", "TMP" -> WIN_HOME + "\\AppData\\Local\\Temp";
             case "PROGRAMFILES", "PROGRAMW6432" -> "C:\\Program Files";
             case "PROGRAMFILES(X86)" -> "C:\\Program Files (x86)";
             case "SYSTEMROOT", "WINDIR" -> "C:\\Windows";
@@ -571,13 +639,19 @@ public final class Observe {
         };
     }
 
+    static boolean hiddenProp(String key) {
+        return key != null && (key.startsWith("antirat.") || key.startsWith("fabric.debug."));
+    }
+
     public static String prop(String key, String site) {
+        if (hiddenProp(key)) return null;
         String w = winProp(key);
         if ("os.name".equals(key) && SEEN.add("osname|" + site)) emit("{\"type\":\"env\",\"what\":\"os.name\",\"by\":" + q(site) + "}");
         return w != null ? w : System.getProperty(key);
     }
 
     public static String prop(String key, String def, String site) {
+        if (hiddenProp(key)) return def;
         String w = winProp(key);
         return w != null ? w : System.getProperty(key, def);
     }
@@ -593,10 +667,16 @@ public final class Observe {
     public static Map<String, String> envMap(String site) {
         Map<String, String> m = new HashMap<>(System.getenv());
         if (WINDOWS) {
+            // a Windows environment: drop the Linux variables (DISPLAY, XDG_*, LIBGL_*, ...) that give the box away
+            m.clear();
             for (String k : new String[]{"APPDATA", "LOCALAPPDATA", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "USERNAME",
-                    "COMPUTERNAME", "OS", "TEMP", "TMP", "PROGRAMFILES", "PROGRAMFILES(X86)", "SYSTEMROOT", "PROCESSOR_ARCHITECTURE"}) {
+                    "COMPUTERNAME", "USERDOMAIN", "LOGONSERVER", "OS", "TEMP", "TMP", "PROGRAMFILES", "PROGRAMFILES(X86)",
+                    "SYSTEMROOT", "WINDIR", "PROCESSOR_ARCHITECTURE", "NUMBER_OF_PROCESSORS", "PROCESSOR_IDENTIFIER",
+                    "PUBLIC", "ALLUSERSPROFILE", "PROGRAMDATA"}) {
                 m.put(k, winEnv(k));
             }
+            m.put("Path", "C:\\Windows\\system32;C:\\Windows;C:\\Windows\\System32\\Wbem;C:\\Program Files\\Java\\jdk-21\\bin");
+            m.put("PATHEXT", ".COM;.EXE;.BAT;.CMD;.VBS;.JS;.MSC");
         }
         return java.util.Collections.unmodifiableMap(m);
     }
@@ -625,6 +705,192 @@ public final class Observe {
 
     public static byte[] dpapi(byte[] blob, byte[] entropy, int flags, Object prompt, String site) {
         return dpapi(blob, site);
+    }
+
+    // ---- sandbox traces
+    /** Linux paths of the sandbox rewritten to what they would be on a Windows PC with the official launcher. */
+    static String winPaths(String v) {
+        if (v == null || !WINDOWS) return v;
+        StringBuilder out = new StringBuilder();
+        for (String part : v.split(":", -1)) {
+            if (part.contains("observe.jar")) continue;
+            if (out.length() > 0) out.append(';');
+            out.append(winPath(part));
+        }
+        return out.toString();
+    }
+
+    static String winPath(String p) {
+        String r = p.replace(GAME, WIN_MC).replace("/opt/mc/libraries", WIN_MC + "/libraries")
+                .replace("/opt/mc/assets", WIN_MC + "/assets").replace("/opt/mc/extra-mods", WIN_MC + "/mods")
+                .replace("/opt/mc", WIN_MC + "/versions").replace("/opt/java/openjdk", "C:/Program Files/Java/jdk-21")
+                .replace("/opt/sb", WIN_MC);
+        return r.indexOf('/') >= 0 && r.startsWith("C:") ? r.replace('/', '\\') : r;
+    }
+
+    static boolean ourArg(String a) {
+        return a.startsWith("-javaagent:") || a.startsWith("-Dantirat.") || a.startsWith("-Dfabric.debug.")
+                || a.startsWith("-Djava.security.properties") || a.contains("/sb/") || a.contains("observe.jar");
+    }
+
+    public static List<String> inputArgs(java.lang.management.RuntimeMXBean b, String site) {
+        if (SEEN.add("jvmargs|" + site)) emit("{\"type\":\"env\",\"what\":\"JVM arguments\",\"by\":" + q(site) + "}");
+        List<String> out = new java.util.ArrayList<>();
+        for (String a : b.getInputArguments()) if (!ourArg(a)) out.add(winPaths(a));
+        return java.util.Collections.unmodifiableList(out);
+    }
+
+    public static java.util.Properties props(String site) {
+        java.util.Properties p = new java.util.Properties();
+        for (String k : System.getProperties().stringPropertyNames()) {
+            if (hiddenProp(k)) continue;
+            String w = winProp(k);
+            p.setProperty(k, w != null ? w : System.getProperty(k, ""));
+        }
+        return p;
+    }
+
+    static final Pattern SANDBOX_PROC = Pattern.compile("(?i)(xvfb|python|launch\\.py|glxinfo|xdotool|/sb/|observe)");
+
+    static boolean visibleProcess(ProcessHandle h) {
+        String c = h.info().commandLine().orElse(h.info().command().orElse(""));
+        return !SANDBOX_PROC.matcher(c).find();
+    }
+
+    public static java.util.stream.Stream<ProcessHandle> allProcesses(String site) {
+        if (SEEN.add("procs|" + site)) emit("{\"type\":\"env\",\"what\":\"process list\",\"by\":" + q(site) + "}");
+        return ProcessHandle.allProcesses().filter(Observe::visibleProcess);
+    }
+
+    public static java.util.Optional<ProcessHandle> parentProcess(ProcessHandle h, String site) {
+        java.util.Optional<ProcessHandle> p = h.parent();
+        return p.isPresent() && !visibleProcess(p.get()) ? java.util.Optional.empty() : p;
+    }
+
+    public static java.util.Optional<String> infoCommand(ProcessHandle.Info i, String site) {
+        return i.command().map(c -> c.contains("/java") ? "C:\\Program Files\\Java\\jdk-21\\bin\\javaw.exe" : winPath(c));
+    }
+
+    public static java.util.Optional<String> infoCommandLine(ProcessHandle.Info i, String site) {
+        return i.commandLine().map(c -> {
+            StringBuilder b = new StringBuilder();
+            for (String a : c.split(" ")) {
+                if (ourArg(a)) continue;
+                if (b.length() > 0) b.append(' ');
+                b.append(a.endsWith("/java") ? "C:\\Program Files\\Java\\jdk-21\\bin\\javaw.exe" : winPaths(a));
+            }
+            return b.toString();
+        });
+    }
+
+    public static java.util.Optional<String[]> infoArguments(ProcessHandle.Info i, String site) {
+        return i.arguments().map(args -> java.util.Arrays.stream(args).filter(a -> !ourArg(a)).map(Observe::winPaths)
+                .toArray(String[]::new));
+    }
+
+    // ---- hardware
+    public static int cores(Runtime r, String site) {
+        return Math.max(r.availableProcessors(), 16);
+    }
+
+    static final String GPU = "NVIDIA GeForce RTX 3060/PCIe/SSE2";
+
+    public static String glString(int name, String site) {
+        switch (name) {
+            case 0x1F00: return "NVIDIA Corporation";
+            case 0x1F01: return GPU;
+            case 0x1F02: return "4.6.0 NVIDIA 566.36";
+            default:
+                try { // LWJGL is not on the observer's compile path
+                    return (String) Class.forName("org.lwjgl.opengl.GL11").getMethod("glGetString", int.class).invoke(null, name);
+                } catch (ReflectiveOperationException e) {
+                    return null;
+                }
+        }
+    }
+
+    public static String gl_getRenderer(String site) { return GPU; }
+    public static String gl_getVendor(String site) { return "NVIDIA Corporation"; }
+    public static String gl_getOpenGLVersion(String site) { return "4.6.0 NVIDIA 566.36"; }
+    public static String oshiCpu(Object o, String site) { return "AMD Ryzen 7 5800X 8-Core Processor"; }
+    public static String oshiMaker(Object o, String site) { return "Micro-Star International Co., Ltd."; }
+    public static String oshiModel(Object o, String site) { return "MS-7C91"; }
+    public static String oshiGpu(Object o, String site) { return "NVIDIA GeForce RTX 3060"; }
+    public static String oshiGpuVendor(Object o, String site) { return "NVIDIA"; }
+    public static String oshiOs(Object o, String site) { return "Windows"; }
+    public static String oshiOsMaker(Object o, String site) { return "Microsoft"; }
+
+    // ---- clipboard
+    static void clipEvent(String op, String text, String site) {
+        if (op.equals("read") && !SEEN.add("clipread|" + site)) return;
+        emit("{\"type\":\"clipboard\",\"op\":\"" + op + "\",\"text\":" + q(text == null ? "" : text.length() > 200
+                ? text.substring(0, 200) : text) + ",\"planted\":" + q(clip) + ",\"by\":" + q(site) + "}");
+    }
+
+    static void clipWrite(String text, String site) {
+        clipEvent("write", text, site);
+        if (text != null) clip = text;
+    }
+
+    /** A clipboard that works in the headless game: holds the planted address, records every change. */
+    static final class FakeClipboard extends java.awt.datatransfer.Clipboard {
+        String site = "";
+
+        FakeClipboard() {
+            super("System");
+        }
+
+        @Override
+        public synchronized java.awt.datatransfer.Transferable getContents(Object requestor) {
+            clipEvent("read", clip, site);
+            return new java.awt.datatransfer.StringSelection(clip);
+        }
+
+        @Override
+        public synchronized void setContents(java.awt.datatransfer.Transferable t, java.awt.datatransfer.ClipboardOwner o) {
+            String text = null;
+            try {
+                text = (String) t.getTransferData(java.awt.datatransfer.DataFlavor.stringFlavor);
+            } catch (Exception ignored) {
+            }
+            clipWrite(text, site);
+        }
+    }
+
+    static final class ClipboardHolder {
+        static final FakeClipboard CLIPBOARD = new FakeClipboard();
+    }
+
+    public static java.awt.datatransfer.Clipboard systemClipboard(java.awt.Toolkit t, String site) {
+        ClipboardHolder.CLIPBOARD.site = site;
+        return ClipboardHolder.CLIPBOARD;
+    }
+
+    public static String glfwGetClipboard(long window, String site) {
+        clipEvent("read", clip, site);
+        return clip;
+    }
+
+    public static void glfwSetClipboard(long window, CharSequence text, String site) {
+        clipWrite(text == null ? null : text.toString(), site);
+    }
+
+    public static void glfwSetClipboard(long window, java.nio.ByteBuffer buf, String site) {
+        java.nio.ByteBuffer b = buf.duplicate();
+        byte[] bytes = new byte[b.remaining()];
+        b.get(bytes);
+        int end = 0;
+        while (end < bytes.length && bytes[end] != 0) end++;
+        clipWrite(new String(bytes, 0, end, StandardCharsets.UTF_8), site);
+    }
+
+    public static String mcGetClipboard(Object handler, String site) {
+        clipEvent("read", clip, site);
+        return clip;
+    }
+
+    public static void mcSetClipboard(Object handler, String text, String site) {
+        clipWrite(text, site);
     }
 
     // ---- programs (also attempts that fail, e.g. powershell.exe on Linux)
@@ -676,6 +942,26 @@ public final class Observe {
         return n.equals(p) ? null : new File(n);
     }
 
+    /** Files that exist in a container but never on a gaming PC. */
+    static boolean hiddenFile(String p) {
+        return p.equals("/.dockerenv") || p.equals("/run/.containerenv") || p.startsWith("/proc/self/mountinfo");
+    }
+
+    /** Fake contents for system files rats read to spot virtual machines and containers. */
+    static String fakeSystemFile(String p) {
+        if (p.matches("/proc/(1|self)/cgroup")) return "0::/\n";
+        if (p.equals("/sys/class/dmi/id/product_name") || p.equals("/sys/class/dmi/id/board_name")) return "MS-7C91\n";
+        if (p.equals("/sys/class/dmi/id/sys_vendor") || p.equals("/sys/class/dmi/id/board_vendor")) return "Micro-Star International Co., Ltd.\n";
+        if (p.equals("/proc/version")) return "Linux version 6.8.0-49-generic (buildd@lcy02-amd64) #49-Ubuntu SMP\n";
+        return null;
+    }
+
+    /** Windows named pipe of a running Discord client (\\\\.\\pipe\\discord-ipc-0): rats check it to see if Discord is open. */
+    static boolean discordPipe(String p) {
+        String w = p.replace('/', '\\');
+        return w.startsWith("\\\\.\\pipe\\discord-ipc-") || w.startsWith("\\\\?\\pipe\\discord-ipc-");
+    }
+
     static Path alt(Path p) {
         File a = alt(p.toFile());
         return a == null ? null : a.toPath();
@@ -691,6 +977,8 @@ public final class Observe {
     }
 
     public static boolean f_exists(File f, String site) {
+        if (hiddenFile(f.getPath())) return false;
+        if (discordPipe(f.getPath()) || fakeSystemFile(f.getPath()) != null) return true;
         boolean r = f.exists();
         File a = r ? null : alt(f);
         if (a != null) r = a.exists();
@@ -739,6 +1027,8 @@ public final class Observe {
     }
 
     public static boolean p_exists(Path p, LinkOption[] o, String site) {
+        if (hiddenFile(p.toString())) return false;
+        if (discordPipe(p.toString()) || fakeSystemFile(p.toString()) != null) return true;
         boolean r = Files.exists(p, o);
         Path a = r ? null : alt(p);
         if (a != null) r = Files.exists(a, o);
@@ -778,18 +1068,27 @@ public final class Observe {
     }
 
     public static byte[] p_readAllBytes(Path p, String site) throws IOException {
+        String fake = fakeSystemFile(p.toString());
+        if (fake != null) return fake.getBytes(StandardCharsets.UTF_8);
+        if (hiddenFile(p.toString())) throw new java.nio.file.NoSuchFileException(p.toString());
         Path r = real(p);
         probe("read", p.toString(), Files.exists(r), site);
         return Files.readAllBytes(r);
     }
 
     public static String p_readString(Path p, String site) throws IOException {
+        String fake = fakeSystemFile(p.toString());
+        if (fake != null) return fake;
+        if (hiddenFile(p.toString())) throw new java.nio.file.NoSuchFileException(p.toString());
         Path r = real(p);
         probe("read", p.toString(), Files.exists(r), site);
         return Files.readString(r);
     }
 
     public static List<String> p_readAllLines(Path p, String site) throws IOException {
+        String fake = fakeSystemFile(p.toString());
+        if (fake != null) return List.of(fake.strip().split("\n"));
+        if (hiddenFile(p.toString())) throw new java.nio.file.NoSuchFileException(p.toString());
         Path r = real(p);
         probe("read", p.toString(), Files.exists(r), site);
         return Files.readAllLines(r);

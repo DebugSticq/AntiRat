@@ -415,6 +415,8 @@ async function openReport(id) {
     list("Program start attempts", r.execs, (p) => [h("span", { class: "mono", text: p.cmd }), h("div", { class: "muted", text: p.by })]),
     list("Skipped waits", r.delays, (d) => [h("b", { text: dur(d.ms / 1000) }), ` ${d.kind} · `, h("span", { class: "muted", text: d.by })]),
     list("Downloaded code / class loaders", (r.stage2 || []).concat(r.loaders || []), (x) => h("span", { class: "mono", text: (x.class || "") + " · " + (x.loader || "") })),
+    list("Clipboard changes", r.clipboard, (c) => [h("span", { class: c.swap ? "bad-text" : "", text: c.swap ? "replaced wallet address → " : "set to " }), h("span", { class: "mono", text: c.text }), h("div", { class: "muted", text: c.by })]),
+    list("Capabilities in the code", r.capabilities, (c) => [h("b", { text: c.what }), " · ", h("span", { class: "muted", text: c.by })]),
     list("Written files", r.drops, (x) => h("span", { class: "mono", text: x })),
     h("details", { class: "raw" }, h("summary", { text: "Raw report (JSON)" }), h("pre", { text: JSON.stringify(r, null, 2) })));
   $("#drawer").classList.remove("hidden");

@@ -174,6 +174,52 @@ class AnalysisTest(unittest.TestCase):
         self.assertTrue(blob.startswith(b"DPAPI"))
         self.assertEqual(blob[blob.index(b"ARSB") + 4:], key)
 
+    def test_clipper_capabilities_and_websocket(self):
+        planted = "bc1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh"
+        events = [{"type": "clipboard", "op": "write", "text": "bc1qattacker0000000000000000000000000000aa",
+                   "planted": planted, "by": "x.Clipper.run", "t": 90000},
+                  {"type": "clipboard", "op": "write", "text": "/tp 100 64 200", "planted": planted, "by": "y.Coords.copy", "t": 91000},
+                  {"type": "capability", "what": "screenshot", "by": "x.Spy.grab", "t": 1000}]
+        sink = [{"type": "http", "method": "WEBSOCKET", "host": "c2.example", "path": "/ws", "tag": "websocket",
+                 "body": base64.b64encode(b"hello").decode(), "bodyLen": 5, "t": START + 92}]
+        r = self.report(events, sink)
+        self.assertEqual(r["verdict"], "malicious")
+        self.assertIn("replaced a crypto address in the clipboard (clipper)", r["summary"])
+        self.assertEqual([c["swap"] for c in r["clipboard"]], [True, False])
+        self.tmp = Path(tempfile.mkdtemp())
+        clean = self.report([{"type": "clipboard", "op": "write", "text": "/tp 100 64 200", "planted": planted, "by": "y.C.c", "t": 1},
+                             {"type": "capability", "what": "screenshot", "by": "x.Spy.grab", "t": 1000}], sink)
+        self.assertEqual(clean["verdict"], "suspicious")
+        self.assertIn("screenshot", clean["summary"])
+        self.assertIn("WebSocket", clean["summary"])
+
+    def test_sinkhole_websocket_and_ip(self):
+        sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "sandbox" / "sinkhole"))
+        import sinkhole
+        payload, mask = b"stolen-token-123", b"\x01\x02\x03\x04"
+        frame = bytes([0x81, 0x80 | len(payload)]) + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
+
+        async def go():
+            r = asyncio.StreamReader()
+            r.feed_data(frame + bytes([0x88, 0x80]) + mask)
+            r.feed_eof()
+            return await sinkhole.read_ws_frames(r)
+        self.assertIn(payload, asyncio.run(go()))
+        status, ctype, body = sinkhole.fake_response("GET", "ip-api.com", "/json", "ip-lookup")
+        geo = json.loads(body)
+        self.assertFalse(geo["hosting"])
+        self.assertEqual(geo["countryCode"], "DE")
+        self.assertNotEqual(geo["query"], "203.0.113.7")
+
+    def test_identity_is_random_and_plausible(self):
+        a, b = orchestrator.make_identity(), orchestrator.make_identity()
+        self.assertNotEqual(a["computer"], b["computer"])
+        self.assertRegex(a["computer"], r"^DESKTOP-[A-Z0-9]{7}$")
+        self.assertFalse(a["mac"].startswith("02:42"))
+        self.assertTrue(a["ip"].startswith("84."))
+        self.assertLessEqual(len(a["mcname"]), 16)
+        self.assertTrue(orchestrator.CRYPTO_ADDR.fullmatch(a["clip"]))
+
     def test_tampered_log(self):
         events = [{"type": "start", "epoch": int(START * 1000), "signed": True, "t": 0},
                   {"type": "hb", "t": 5000}, {"type": "hb", "t": 10000}]
