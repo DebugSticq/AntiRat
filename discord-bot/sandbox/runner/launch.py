@@ -205,6 +205,36 @@ def build_home(env: dict[str, str]) -> None:
         build_windows_home(env, logins)
 
 
+def mirror_game_dir(env: dict[str, str]) -> int:
+    """Mods are told that the game runs in %APPDATA%\\.minecraft (like on a normal Windows install). Link the real game
+    folder's contents there (options.txt, config, mods, saves, logs, ...) so a rat checking or reading them finds them.
+    Links, not copies: the game's own later writes (options.txt, logs) show up there too."""
+    if env.get("SB_WINDOWS", "1") != "1":
+        return 0
+    for d in ("config", "logs", "saves", "resourcepacks", "shaderpacks", "screenshots", "crash-reports", "versions"):
+        (GAME / d).mkdir(exist_ok=True)
+    if not (GAME / "options.txt").exists():
+        write(GAME / "options.txt", "version:4440\nlang:de_de\nguiScale:2\nfov:0.5\nrenderDistance:12\n"
+                                    "maxFps:144\nfullscreen:false\nsoundCategory_master:0.6\n")
+    if not (GAME / "servers.dat").exists():
+        write(GAME / "servers.dat", b"\x0a\x00\x00\x09\x00\x07servers\x0a\x00\x00\x00\x00\x00")
+    roaming = ["Users", win_user(env), "AppData", "Roaming", ".minecraft"]
+    linked = 0
+    for entry in sorted(GAME.iterdir()):
+        if entry.name.startswith("C:"):  # the Windows profile itself lives in the game folder
+            continue
+        for target in win_targets(roaming + [entry.name]):
+            if target.exists() or target.is_symlink():
+                continue
+            try:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.symlink_to(entry, target_is_directory=entry.is_dir())
+                linked += 1
+            except OSError:
+                pass
+    return linked
+
+
 # ------------------------------------------------------------------------------------------ game
 
 def start_discord_ipc() -> None:
@@ -439,6 +469,7 @@ def main() -> int:
     for jar in uploaded:
         shutil.copy(jar, mods_dir / jar.name)
     status["modName"] = mod_name(uploaded[0]) if uploaded else ""
+    status["mirrored"] = mirror_game_dir(env)
     save_status()
 
     launch = json.loads((MC / "launch.json").read_text())
