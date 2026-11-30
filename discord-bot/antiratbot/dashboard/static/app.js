@@ -418,6 +418,37 @@ async function openReport(id) {
     list("Clipboard changes", r.clipboard, (c) => [h("span", { class: c.swap ? "bad-text" : "", text: c.swap ? "replaced wallet address → " : "set to " }), h("span", { class: "mono", text: c.text }), h("div", { class: "muted", text: c.by })]),
     list("Capabilities in the code", r.capabilities, (c) => [h("b", { text: c.what }), " · ", h("span", { class: "muted", text: c.by })]),
     list("Written files", r.drops, (x) => h("span", { class: "mono", text: x })),
+    list("Spreading / autostart", [
+      ...((r.spread || {}).infected || []).map((x) => ({ k: "modified jar", v: x, bad: true })),
+      ...((r.spread || {}).droppedJars || []).map((x) => ({ k: "new jar", v: x })),
+      ...((r.spread || {}).autostart || []).map((x) => ({ k: "autostart", v: x.cmd, bad: true })),
+      ...((r.spread || {}).programs || []).map((x) => ({ k: "program/script", v: x, bad: true })),
+      ...((r.spread || {}).libraries || []).map((x) => ({ k: "library", v: x }))],
+      (x) => [h("b", { class: x.bad ? "bad-text" : "", text: x.k }), " ", h("span", { class: "mono", text: x.v })]),
+    (r.antiAnalysis && (r.antiAnalysis.checks || []).length) ? h("div", { class: "kv" },
+      h("span", { text: "VM/sandbox checks" }),
+      h("span", { class: r.antiAnalysis.evasive ? "bad-text" : "", text: `score ${r.antiAnalysis.score} (suspicious from ${r.antiAnalysis.threshold}) · ` + r.antiAnalysis.checks.join(", ") })) : null,
+    list("CPU use of the mod's threads", r.cpu, (c) => [h("b", { text: c.thread }), ` busy ${c.seconds}s at ${c.load}% of a core · `, h("span", { class: "muted", text: c.by })]),
+    list("Threads started", r.threads, (t) => [h("span", { class: t.mimic ? "bad-text mono" : "mono", text: t.name }), t.mimic ? " (disguised as a system/game thread)" : "", h("div", { class: "muted", text: t.by })]),
+    list("Reflection targets", r.reflection, (x) => [h("span", { class: x.sensitive ? "bad-text mono" : "mono", text: x.target }), ` (${x.kind}) · `, h("span", { class: "muted", text: x.by })]),
+    list("Native libraries loaded", r.natives, (n) => [h("span", { class: "mono", text: n.lib }), n.ok === false ? " (failed)" : "", h("div", { class: "muted", text: n.by })]),
+    list("Network patterns", [
+      ...(((r.network || {}).stratum) || []).map((x) => ({ k: "mining pool (Stratum)", v: x.host, bad: true })),
+      ...(((r.network || {}).miningDns) || []).map((x) => ({ k: "mining pool lookup", v: x, bad: true })),
+      ...(((r.network || {}).repeated) || []).map((x) => ({ k: x.regular ? "regular contact" : "repeated contact", v: `${x.host} · ${x.count}× · every ~${x.every}s`, bad: x.regular })),
+      ...(((r.network || {}).bareIps) || []).map((x) => ({ k: "bare IP", v: x })),
+      ...(((r.network || {}).userAgents) || []).map((x) => ({ k: "user agent", v: `${x.agent} → ${x.hosts.join(", ")}` }))],
+      (x) => [h("b", { class: x.bad ? "bad-text" : "", text: x.k }), " ", h("span", { class: "mono", text: x.v })]),
+    list("Code camouflage (static)", [
+      ...(((r.static || {}).mimicry) || []).map((x) => ({ k: "imitates " + x.imitates, v: x.package, bad: true })),
+      ...(((r.static || {}).frameworkPackages) || []).map((x) => ({ k: "framework package", v: `${x.package} (${x.classes} classes)`, bad: true })),
+      ...(((r.static || {}).obfuscators) || []).map((x) => ({ k: "obfuscator", v: x })),
+      ...(((r.static || {}).oddNames) || []).map((x) => ({ k: x.why, v: x.class })),
+      ...((((r.static || {}).randomNames || {}).ratio >= 0.5) ? [{ k: "random names", v: `${Math.round(r.static.randomNames.ratio * 100)}% · ` + r.static.randomNames.examples.join(", ") }] : []),
+      ...(((r.static || {}).minerStrings) || []).map((x) => ({ k: "miner string", v: x, bad: true })),
+      ...(((r.static || {}).executables) || []).map((x) => ({ k: x.native ? "native library" : "hidden program", v: `${x.file} (${x.kind})`, bad: !x.native }))],
+      (x) => [h("b", { class: x.bad ? "bad-text" : "", text: x.k }), " ", h("span", { class: "mono", text: x.v })]),
+    list("Notes", r.notes, (x) => h("span", { text: x })),
     h("details", { class: "raw" }, h("summary", { text: "Raw report (JSON)" }), h("pre", { text: JSON.stringify(r, null, 2) })));
   $("#drawer").classList.remove("hidden");
 }

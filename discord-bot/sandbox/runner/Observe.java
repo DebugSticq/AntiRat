@@ -190,6 +190,12 @@ public final class Observe {
                 rs.enable(ev).withThreshold(Duration.ZERO).withStackTrace();
             }
             rs.enable("jdk.ProcessStart").withStackTrace();
+            rs.enable("jdk.ThreadStart").withStackTrace();
+            rs.enable("jdk.ThreadCPULoad").withPeriod(Duration.ofSeconds(2));
+            rs.enable("jdk.NativeLibraryLoad").withStackTrace(); // JDK 22+; ignored by older runtimes
+            rs.onEvent("jdk.ThreadStart", Observe::threadStart);
+            rs.onEvent("jdk.ThreadCPULoad", Observe::threadCpu);
+            rs.onEvent("jdk.NativeLibraryLoad", Observe::nativeLoad);
             rs.onEvent("jdk.FileRead", e -> file(e, "read"));
             rs.onEvent("jdk.FileWrite", e -> file(e, "write"));
             rs.onEvent("jdk.SocketWrite", e -> socket(e, "send"));
@@ -232,6 +238,62 @@ public final class Observe {
         if (!SEEN.add(op + "|" + host + "|" + addr + "|" + port + "|" + by)) return;
         emitAt(e.getStartTime().toEpochMilli(), "{\"type\":\"socket\",\"op\":\"" + op + "\",\"host\":" + q(host)
                 + ",\"address\":" + q(addr) + ",\"port\":" + port + ",\"by\":" + q(by) + "}");
+    }
+
+    /** Threads a mod started: java thread id -> [name, by]. */
+    static final Map<Long, String[]> MOD_THREADS = new java.util.concurrent.ConcurrentHashMap<>();
+    static final Map<Long, Integer> BUSY = new java.util.concurrent.ConcurrentHashMap<>();
+    static final int REAL_CORES = Runtime.getRuntime().availableProcessors();
+
+    /** The mod that started a thread itself (directly or through an executor) - not JDK threads (AWT, HTTP client)
+     *  that merely happen to start while mod code is on the stack. */
+    static String threadStarter(RecordedStackTrace st) {
+        if (st == null) return "";
+        for (RecordedFrame f : st.getFrames()) {
+            if (f.getMethod() == null || f.getMethod().getType() == null) continue;
+            String cls = f.getMethod().getType().getName();
+            if (cls.startsWith("java.lang.Thread") || cls.startsWith("java.util.concurrent.") || cls.startsWith("java.util.Timer")
+                    || cls.startsWith("java.lang.VirtualThread") || cls.startsWith("jdk.internal.misc.")) continue;
+            String found = attribute(cls, f.getMethod().getName());
+            return found == null ? "" : found;
+        }
+        return "";
+    }
+
+    private static void threadStart(RecordedEvent e) {
+        String by = threadStarter(e.getStackTrace());
+        if (by.isEmpty()) return;
+        jdk.jfr.consumer.RecordedThread t = e.getThread("thread");
+        if (t == null) return;
+        String name = t.getJavaName() == null ? "" : t.getJavaName();
+        MOD_THREADS.put(t.getJavaThreadId(), new String[]{name, by});
+        if (MOD_THREADS.size() < 500 && SEEN.add("thread|" + name.replaceAll("\\d+", "#") + "|" + by)) {
+            emitAt(e.getStartTime().toEpochMilli(), "{\"type\":\"thread\",\"name\":" + q(name) + ",\"by\":" + q(by) + "}");
+        }
+    }
+
+    /** A mod thread that keeps a CPU core busy (crypto miners): reported after 10, 30 and 60 busy seconds. */
+    private static void threadCpu(RecordedEvent e) {
+        jdk.jfr.consumer.RecordedThread t = e.getThread("eventThread");
+        if (t == null) return;
+        String[] info = MOD_THREADS.get(t.getJavaThreadId());
+        if (info == null) return;
+        double core = (e.getFloat("user") + e.getFloat("system")) * REAL_CORES; // share of one core
+        if (core < 0.6) return;
+        int busy = BUSY.merge(t.getJavaThreadId(), 2, Integer::sum);
+        if (busy == 10 || busy == 30 || busy == 60) {
+            emitAt(e.getStartTime().toEpochMilli(), "{\"type\":\"cpu\",\"thread\":" + q(info[0]) + ",\"seconds\":" + busy
+                    + ",\"load\":" + Math.round(core * 100) + ",\"by\":" + q(info[1]) + "}");
+        }
+    }
+
+    private static void nativeLoad(RecordedEvent e) {
+        String by = mod(e.getStackTrace());
+        if (by.isEmpty()) return;
+        String name = e.hasField("name") ? e.getString("name") : "";
+        if (!SEEN.add("native|" + name + "|" + by)) return;
+        emitAt(e.getStartTime().toEpochMilli(), "{\"type\":\"native\",\"lib\":" + q(winPaths(name)) + ",\"ok\":"
+                + (!e.hasField("success") || e.getBoolean("success")) + ",\"by\":" + q(by) + "}");
     }
 
     private static void process(RecordedEvent e) {
@@ -402,6 +464,30 @@ public final class Observe {
         CALLS.put("net/minecraft/client/KeyboardHandler.setClipboard(Ljava/lang/String;)V", "mcSetClipboard");
         DESC_OVERRIDE.put("net/minecraft/client/KeyboardHandler.setClipboard(Ljava/lang/String;)V",
                 "(Ljava/lang/Object;Ljava/lang/String;Ljava/lang/String;)V");
+        // anti-analysis checks (recorded and answered like a gaming PC would)
+        CALLS.put("java/net/NetworkInterface.getHardwareAddress()[B", "mac");
+        CALLS.put("java/net/InetAddress.getLocalHost()Ljava/net/InetAddress;", "localHost");
+        CALLS.put("java/awt/MouseInfo.getPointerInfo()Ljava/awt/PointerInfo;", "pointer");
+        CALLS.put("java/awt/Toolkit.getScreenSize()Ljava/awt/Dimension;", "screenSize");
+        for (String m : new String[]{"getTotalMemorySize", "getTotalPhysicalMemorySize"}) {
+            CALLS.put("com/sun/management/OperatingSystemMXBean." + m + "()J", "totalMemory");
+        }
+        CALLS.put("java/io/File.getTotalSpace()J", "totalSpace");
+        CALLS.put("java/io/File.getFreeSpace()J", "freeSpace");
+        CALLS.put("java/io/File.getUsableSpace()J", "freeSpace");
+        // reflection lookups (which hidden methods/fields a mod reaches for); invoke/get stay untouched (caller-sensitive)
+        CALLS.put("java/lang/Class.getDeclaredMethod(Ljava/lang/String;[Ljava/lang/Class;)Ljava/lang/reflect/Method;", "rDeclaredMethod");
+        CALLS.put("java/lang/Class.getMethod(Ljava/lang/String;[Ljava/lang/Class;)Ljava/lang/reflect/Method;", "rMethod");
+        CALLS.put("java/lang/Class.getDeclaredField(Ljava/lang/String;)Ljava/lang/reflect/Field;", "rDeclaredField");
+        CALLS.put("java/lang/Class.getField(Ljava/lang/String;)Ljava/lang/reflect/Field;", "rField");
+        String lk = "java/lang/invoke/MethodHandles$Lookup.";
+        for (String m : new String[]{"findVirtual", "findStatic"}) {
+            CALLS.put(lk + m + "(Ljava/lang/Class;Ljava/lang/String;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/MethodHandle;", "l_" + m);
+        }
+        for (String m : new String[]{"findGetter", "findStaticGetter", "findSetter"}) {
+            CALLS.put(lk + m + "(Ljava/lang/Class;Ljava/lang/String;Ljava/lang/Class;)Ljava/lang/invoke/MethodHandle;", "l_" + m);
+        }
+        CALLS.put(lk + "findVarHandle(Ljava/lang/Class;Ljava/lang/String;Ljava/lang/Class;)Ljava/lang/invoke/VarHandle;", "l_findVarHandle");
         // file probes
         for (String m : new String[]{"exists", "isDirectory", "isFile", "canRead"}) CALLS.put("java/io/File." + m + "()Z", "f_" + m);
         CALLS.put("java/io/File.list()[Ljava/lang/String;", "f_list");
@@ -479,7 +565,8 @@ public final class Observe {
                                 String capability = owner.equals("net/minecraft/client/Screenshot") ? "screenshot"
                                         : owner.equals("java/awt/Robot") && mn.equals("createScreenCapture") ? "screenshot"
                                         : mn.equals("glReadPixels") && owner.startsWith("org/lwjgl/opengl/") ? "screen pixels"
-                                        : owner.startsWith("com/github/sarxos/webcam") ? "webcam" : null;
+                                        : owner.startsWith("com/github/sarxos/webcam") ? "webcam"
+                                        : capability(owner, mn);
                                 if (capability != null && SEEN.add("cap|" + capability + "|" + site)) {
                                     emit("{\"type\":\"capability\",\"what\":" + q(capability) + ",\"by\":" + q(site) + "}");
                                 }
@@ -803,12 +890,149 @@ public final class Observe {
     }
 
     public static java.util.Optional<String[]> infoArguments(ProcessHandle.Info i, String site) {
-        return i.arguments().map(args -> java.util.Arrays.stream(args).filter(a -> !ourArg(a)).map(Observe::winPaths)
+        return i.arguments().map(args -> java.util.Arrays.stream(args).filter(a -> !ourArg(a)).map(Observe::winArg)
                 .toArray(String[]::new));
+    }
+
+    /** Code that is unusual for a mod, found while rewriting it (present, not necessarily run). */
+    static String capability(String owner, String mn) {
+        if ((owner.equals("java/lang/System") || owner.equals("java/lang/Runtime")) && (mn.equals("load") || mn.equals("loadLibrary"))) return "native library loading";
+        if (owner.equals("com/sun/jna/Native") && (mn.equals("load") || mn.equals("loadLibrary") || mn.equals("register"))) return "native library loading";
+        if (owner.equals("com/sun/tools/attach/VirtualMachine") && (mn.equals("attach") || mn.startsWith("loadAgent"))) return "attaching to other Java processes";
+        if (owner.equals("java/lang/instrument/Instrumentation") && (mn.equals("redefineClasses") || mn.equals("retransformClasses") || mn.equals("addTransformer"))) return "rewriting loaded classes";
+        if ((owner.equals("sun/misc/Unsafe") || owner.equals("jdk/internal/misc/Unsafe")) && mn.startsWith("define")) return "defining classes through Unsafe";
+        if (owner.equals("java/lang/invoke/MethodHandles$Lookup") && (mn.equals("defineHiddenClass") || mn.equals("defineClass"))) return "defining hidden classes";
+        if (owner.equals("java/lang/System") && (mn.equals("setSecurityManager") || mn.equals("setOut") || mn.equals("setErr"))) return "replacing system streams";
+        return null;
+    }
+
+    /** An anti-analysis / environment check (weight is applied in the report). */
+    static void check(String what, String site) {
+        if (site != null && SEEN.add("check|" + what + "|" + site)) {
+            emit("{\"type\":\"check\",\"what\":" + q(what) + ",\"by\":" + q(site) + "}");
+        }
+    }
+
+    /** Which VM/container check a file path belongs to (null = an ordinary file). */
+    static String vmFile(String p) {
+        if (p == null) return null;
+        if (hiddenFile(p)) return "container files";
+        if (p.matches("/proc/(1|self)/cgroup")) return "container files";
+        if (p.startsWith("/sys/class/dmi/")) return "hardware vendor (DMI)";
+        if (p.equals("/proc/version") || p.equals("/proc/cpuinfo")) return "kernel / CPU info";
+        if (discordPipe(p)) return "Discord running";
+        return null;
+    }
+
+    static void vmProbe(String p, String site) {
+        String w = vmFile(p);
+        if (w != null) check(w, site);
+    }
+
+    public static byte[] mac(java.net.NetworkInterface n, String site) throws java.net.SocketException {
+        check("MAC address", site);
+        return n.getHardwareAddress();
+    }
+
+    public static java.net.InetAddress localHost(String site) throws java.net.UnknownHostException {
+        check("computer name", site);
+        return java.net.InetAddress.getLocalHost();
+    }
+
+    public static java.awt.PointerInfo pointer(String site) {
+        check("mouse position", site);
+        return java.awt.MouseInfo.getPointerInfo();
+    }
+
+    public static java.awt.Dimension screenSize(java.awt.Toolkit t, String site) {
+        check("screen size", site);
+        return t.getScreenSize();
+    }
+
+    static final long FAKE_RAM = 34_359_738_368L, FAKE_DISK = 1_000_204_886_016L, FAKE_FREE = 412_316_860_416L;
+
+    public static long totalMemory(com.sun.management.OperatingSystemMXBean b, String site) {
+        check("memory size", site);
+        return WINDOWS ? FAKE_RAM : b.getTotalMemorySize(); // a 3 GB container is a classic VM tell
+    }
+
+    public static long totalSpace(File f, String site) {
+        check("disk size", site);
+        return WINDOWS ? FAKE_DISK : f.getTotalSpace();
+    }
+
+    public static long freeSpace(File f, String site) {
+        check("disk size", site);
+        return WINDOWS ? FAKE_FREE : f.getUsableSpace();
+    }
+
+    // ---- reflection lookups
+    static void reflect(Class<?> c, String name, String kind, String site) {
+        String target = (c == null ? "?" : c.getName()) + "#" + name;
+        if (SEEN.size() < 200_000 && SEEN.add("reflect|" + target + "|" + site)) {
+            emit("{\"type\":\"reflect\",\"target\":" + q(target) + ",\"kind\":\"" + kind + "\",\"by\":" + q(site) + "}");
+        }
+    }
+
+    public static java.lang.reflect.Method rDeclaredMethod(Class<?> c, String n, Class<?>[] a, String site) throws NoSuchMethodException {
+        reflect(c, n, "method", site);
+        return c.getDeclaredMethod(n, a);
+    }
+
+    public static java.lang.reflect.Method rMethod(Class<?> c, String n, Class<?>[] a, String site) throws NoSuchMethodException {
+        reflect(c, n, "method", site);
+        return c.getMethod(n, a);
+    }
+
+    public static java.lang.reflect.Field rDeclaredField(Class<?> c, String n, String site) throws NoSuchFieldException {
+        reflect(c, n, "field", site);
+        return c.getDeclaredField(n);
+    }
+
+    public static java.lang.reflect.Field rField(Class<?> c, String n, String site) throws NoSuchFieldException {
+        reflect(c, n, "field", site);
+        return c.getField(n);
+    }
+
+    public static java.lang.invoke.MethodHandle l_findVirtual(java.lang.invoke.MethodHandles.Lookup l, Class<?> c, String n,
+                                                              java.lang.invoke.MethodType t, String site) throws ReflectiveOperationException {
+        reflect(c, n, "method", site);
+        return l.findVirtual(c, n, t);
+    }
+
+    public static java.lang.invoke.MethodHandle l_findStatic(java.lang.invoke.MethodHandles.Lookup l, Class<?> c, String n,
+                                                             java.lang.invoke.MethodType t, String site) throws ReflectiveOperationException {
+        reflect(c, n, "method", site);
+        return l.findStatic(c, n, t);
+    }
+
+    public static java.lang.invoke.MethodHandle l_findGetter(java.lang.invoke.MethodHandles.Lookup l, Class<?> c, String n,
+                                                             Class<?> t, String site) throws ReflectiveOperationException {
+        reflect(c, n, "field", site);
+        return l.findGetter(c, n, t);
+    }
+
+    public static java.lang.invoke.MethodHandle l_findStaticGetter(java.lang.invoke.MethodHandles.Lookup l, Class<?> c, String n,
+                                                                   Class<?> t, String site) throws ReflectiveOperationException {
+        reflect(c, n, "field", site);
+        return l.findStaticGetter(c, n, t);
+    }
+
+    public static java.lang.invoke.MethodHandle l_findSetter(java.lang.invoke.MethodHandles.Lookup l, Class<?> c, String n,
+                                                             Class<?> t, String site) throws ReflectiveOperationException {
+        reflect(c, n, "field", site);
+        return l.findSetter(c, n, t);
+    }
+
+    public static java.lang.invoke.VarHandle l_findVarHandle(java.lang.invoke.MethodHandles.Lookup l, Class<?> c, String n,
+                                                             Class<?> t, String site) throws ReflectiveOperationException {
+        reflect(c, n, "field", site);
+        return l.findVarHandle(c, n, t);
     }
 
     // ---- hardware
     public static int cores(Runtime r, String site) {
+        check("CPU cores", site);
         return Math.max(r.availableProcessors(), 16);
     }
 
@@ -831,13 +1055,13 @@ public final class Observe {
     public static String gl_getRenderer(String site) { return GPU; }
     public static String gl_getVendor(String site) { return "NVIDIA Corporation"; }
     public static String gl_getOpenGLVersion(String site) { return "4.6.0 NVIDIA 566.36"; }
-    public static String oshiCpu(Object o, String site) { return "AMD Ryzen 7 5800X 8-Core Processor"; }
-    public static String oshiMaker(Object o, String site) { return "Micro-Star International Co., Ltd."; }
-    public static String oshiModel(Object o, String site) { return "MS-7C91"; }
-    public static String oshiGpu(Object o, String site) { return "NVIDIA GeForce RTX 3060"; }
-    public static String oshiGpuVendor(Object o, String site) { return "NVIDIA"; }
-    public static String oshiOs(Object o, String site) { return "Windows"; }
-    public static String oshiOsMaker(Object o, String site) { return "Microsoft"; }
+    public static String oshiCpu(Object o, String site) { check("hardware info (OSHI)", site); return "AMD Ryzen 7 5800X 8-Core Processor"; }
+    public static String oshiMaker(Object o, String site) { check("hardware info (OSHI)", site); return "Micro-Star International Co., Ltd."; }
+    public static String oshiModel(Object o, String site) { check("hardware info (OSHI)", site); return "MS-7C91"; }
+    public static String oshiGpu(Object o, String site) { check("hardware info (OSHI)", site); return "NVIDIA GeForce RTX 3060"; }
+    public static String oshiGpuVendor(Object o, String site) { check("hardware info (OSHI)", site); return "NVIDIA"; }
+    public static String oshiOs(Object o, String site) { check("hardware info (OSHI)", site); return "Windows"; }
+    public static String oshiOsMaker(Object o, String site) { check("hardware info (OSHI)", site); return "Microsoft"; }
 
     // ---- clipboard
     static void clipEvent(String op, String text, String site) {
@@ -996,6 +1220,7 @@ public final class Observe {
     }
 
     public static boolean f_exists(File f, String site) {
+        vmProbe(f.getPath(), site);
         if (hiddenFile(f.getPath())) return false;
         if (discordPipe(f.getPath()) || fakeSystemFile(f.getPath()) != null) return true;
         boolean r = f.exists();
@@ -1046,6 +1271,7 @@ public final class Observe {
     }
 
     public static boolean p_exists(Path p, LinkOption[] o, String site) {
+        vmProbe(p.toString(), site);
         if (hiddenFile(p.toString())) return false;
         if (discordPipe(p.toString()) || fakeSystemFile(p.toString()) != null) return true;
         boolean r = Files.exists(p, o);
@@ -1087,6 +1313,7 @@ public final class Observe {
     }
 
     public static byte[] p_readAllBytes(Path p, String site) throws IOException {
+        vmProbe(p.toString(), site);
         String fake = fakeSystemFile(p.toString());
         if (fake != null) return fake.getBytes(StandardCharsets.UTF_8);
         if (hiddenFile(p.toString())) throw new java.nio.file.NoSuchFileException(p.toString());
@@ -1096,6 +1323,7 @@ public final class Observe {
     }
 
     public static String p_readString(Path p, String site) throws IOException {
+        vmProbe(p.toString(), site);
         String fake = fakeSystemFile(p.toString());
         if (fake != null) return fake;
         if (hiddenFile(p.toString())) throw new java.nio.file.NoSuchFileException(p.toString());
@@ -1105,6 +1333,7 @@ public final class Observe {
     }
 
     public static List<String> p_readAllLines(Path p, String site) throws IOException {
+        vmProbe(p.toString(), site);
         String fake = fakeSystemFile(p.toString());
         if (fake != null) return List.of(fake.strip().split("\n"));
         if (hiddenFile(p.toString())) throw new java.nio.file.NoSuchFileException(p.toString());

@@ -6,6 +6,7 @@ Writes to /sb/out (the only writable bind mount): events.jsonl (observer), game.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -225,6 +226,77 @@ def tune_options() -> None:
                 opts[k] = v
     opts.update(LIGHT_OPTIONS)
     path.write_text("".join(f"{k}:{v}\n" for k, v in opts.items()))
+
+
+# Other launchers' instances with a real mod jar each: spreading rats (fractureiser-style) infect every jar they find.
+DECOY_INSTANCES = [
+    ["AppData", "Roaming", "PrismLauncher", "instances", "Fabulously Optimized", "minecraft", "mods"],
+    ["AppData", "Roaming", "ModrinthApp", "profiles", "Survival 1.21", "mods"],
+    ["curseforge", "minecraft", "Instances", "All the Mods 10", "mods"],
+]
+STARTUP = ["AppData", "Roaming", "Microsoft", "Windows", "Start Menu", "Programs", "Startup"]
+
+
+def plant_instances(env: dict[str, str]) -> int:
+    if env.get("SB_WINDOWS", "1") != "1":
+        return 0
+    profile = ["Users", win_user(env)]
+    for target in win_targets(profile + STARTUP + ["desktop.ini"]):
+        write(target, "[.ShellClassInfo]\r\nLocalizedResourceName=@%SystemRoot%\\system32\\shell32.dll,-21787\r\n")
+    source = MC / "extra-mods" / "fabric-api.jar"
+    if not source.is_file():
+        return 0
+    planted = 0
+    for rel in DECOY_INSTANCES:
+        first = None  # one copy per instance, hard links for the path variants
+        for target in win_targets(profile + rel + ["fabric-api-0.115.0.jar"]):
+            try:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                if first is None:
+                    shutil.copyfile(source, target)
+                    first = target
+                else:
+                    os.link(first, target)  # one copy, many names (all path variants)
+                planted += 1
+            except OSError:
+                pass
+    return planted
+
+
+def hash_jars() -> dict[str, list]:
+    """sha256 and inode of every jar in the game folder (incl. the Windows profile), to spot infected/dropped jars."""
+    out: dict[str, list] = {}
+    for root, dirs, names in os.walk(GAME):
+        dirs[:] = [d for d in dirs if d not in (".fabric", "assets", "libraries")]
+        for n in names:
+            if not n.lower().endswith(".jar"):
+                continue
+            path = os.path.join(root, n)
+            try:
+                st = os.stat(path)
+                if st.st_size > 64 * 1024 * 1024:
+                    continue
+                with open(path, "rb") as f:
+                    out[path] = [hashlib.sha256(f.read()).hexdigest(), st.st_ino]
+            except OSError:
+                pass
+    return out
+
+
+def diff_jars(before: dict[str, list], after: dict[str, list]) -> dict[str, list]:
+    def unique(paths: list[str], table: dict[str, list]) -> list[str]:
+        seen, res = set(), []
+        for p in sorted(paths, key=len):
+            ino = table[p][1]
+            if ino not in seen:
+                seen.add(ino)
+                res.append(p)
+        return res
+    changed = [p for p in after if p in before and after[p][0] != before[p][0]]
+    added = [p for p in after if p not in before]
+    removed = [p for p in before if p not in after]
+    return {"changed": unique(changed, after)[:50], "added": unique(added, after)[:50],
+            "removed": unique(removed, before)[:50]}
 
 
 def mirror_game_dir(env: dict[str, str]) -> int:
@@ -492,7 +564,9 @@ def main() -> int:
         shutil.copy(jar, mods_dir / jar.name)
     status["modName"] = mod_name(uploaded[0]) if uploaded else ""
     tune_options()
+    status["planted"] = plant_instances(env)
     status["mirrored"] = mirror_game_dir(env)
+    jars_before = hash_jars()
     save_status()
 
     launch = json.loads((MC / "launch.json").read_text())
@@ -619,6 +693,10 @@ def main() -> int:
     if server:
         server.kill()
         server.wait()
+    try:
+        (OUT / "jars.json").write_text(json.dumps(diff_jars(jars_before, hash_jars())))
+    except OSError:
+        pass
     status["phase"] = "done"
     status["ranSeconds"] = round(time.time() - t0, 1)
     save_status()

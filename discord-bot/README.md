@@ -134,6 +134,17 @@ Rats try not to be seen. The sandbox counters the usual tricks:
   and the game joins it as `mc.hypixel.net` (`SANDBOX_MP_HOST`), for rats that only act on a server join or on
   specific servers. Costs ~1.5 GB more memory and 20-60 s per run; if the server does not come up, the game joins the
   singleplayer world instead and the report says why.
+* **Deeper look at the mod.** Besides theft the report shows:
+  - **spreading**: jars of other mods/launcher instances that changed during the run (decoy Prism, Modrinth App and
+    CurseForge instances are planted), new jars, autostart via `schtasks`/registry/Startup folder, dropped programs;
+  - **crypto miners**: mod threads that keep a CPU core busy, Stratum logins on pool ports, mining-pool lookups;
+  - **hidden behaviour**: reflection targets (e.g. the session token getter), threads named like game/JVM threads,
+    native libraries loaded, hidden-class/Unsafe/attach code;
+  - **network patterns**: regular "beacon" contacts, bare IP addresses, user agents (browser imitation);
+  - **anti-analysis score**: weighted VM/sandbox checks (MAC address, container files, DMI vendor, JVM arguments,
+    process list, mouse, disk/RAM size, ...). Normal mods asking for CPU cores or RAM stay below the threshold;
+  - **static camouflage** (no execution): packages imitating Fabric/Minecraft (`net.fabric.*`), Minecraft classes
+    shipped by the mod, known obfuscators, odd/random class names, miner strings, programs hidden in the jar.
 * **Time bombs are skipped.** Long `Thread.sleep`, `TimeUnit.sleep`, scheduler and `Timer` delays in mod code are cut
   to one second, and the mod's clock (`currentTimeMillis`, `nanoTime`) jumps forward by the skipped time - a rat that
   waits ten minutes acts after a second. Long waits are reported themselves.
@@ -179,9 +190,10 @@ Rats try not to be seen. The sandbox counters the usual tricks:
 
 ### Testing the sandbox with harmless test rats
 
-`sandbox/test-rats` holds eleven small Fabric mods that behave like typical rats - a webhook stealer, a searcher, a
+`sandbox/test-rats` holds sixteen small Fabric mods that behave like typical rats - a webhook stealer, a searcher, a
 time bomb, a DPAPI decryptor, a clipper, a stage-2 loader, an obfuscated stealer, a VM-aware stealer, a
-screenshot/WebSocket "RAT" - plus two clean mods that must stay *nothing*. They are harmless by construction: they do
+screenshot/WebSocket "RAT", a miner, a spreader, an evasive mod, a sneaky reflection mod and a camouflaged one -
+plus two clean mods that must stay *nothing*. They are harmless by construction: they do
 nothing unless `/sb/game` exists (only inside the sandbox), and they only talk to `*.antirat-test.invalid`, a name
 that cannot exist on the internet. What they "steal" are the sandbox's own decoys.
 

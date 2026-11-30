@@ -43,13 +43,18 @@ import zipfile
 from pathlib import Path
 from typing import Any
 
+try:
+    from . import staticscan
+except ImportError:  # run as a script / from the sandbox folder
+    import staticscan  # type: ignore[no-redef]
+
 RUNNER_IMAGE = os.environ.get("SANDBOX_RUNNER_IMAGE", "antirat-sandbox-runner:latest")
 SINKHOLE_IMAGE = os.environ.get("SANDBOX_SINKHOLE_IMAGE", "antirat-sandbox-sinkhole:latest")
 DOCKER = os.environ.get("SANDBOX_DOCKER", "docker")
 MAX_EVENTS_BYTES = 20 * 1024 * 1024
 PREFIX = "antirat-sb-"
 # Bump when detection changes: cached results of older engines are not reused.
-ENGINE = "9"
+ENGINE = "10"
 BOOT_SECONDS = int(os.environ.get("SANDBOX_BOOT_SECONDS", "240"))
 
 # Hosts the game itself talks to (the decoy token going there is expected, not theft).
@@ -697,6 +702,37 @@ CRYPTO_ADDR = re.compile(r"(bc1[02-9ac-hj-np-z]{25,62}|[13][a-km-zA-HJ-NP-Z1-9]{
                          r"[1-9A-HJ-NP-Za-km-z]{32,44})")
 JAVA_JAR = re.compile(r"(^|[/\\\s])javaw?(\.exe)?\s.*(-jar|-cp|-classpath)\s", re.I)
 TIME_BOMB_MS = 60_000
+# autostart through Windows tools (or their Linux/macOS counterparts)
+PERSIST_CMD = re.compile(r"(\bschtasks\b|\breg(\.exe)?\s+add\b.*\\run|Register-ScheduledTask|New-ScheduledTask|"
+                         r"wmic\s+startup|\bsc(\.exe)?\s+create\b|\bcrontab\b|systemctl\s+--user\s+enable|launchctl\s+load)", re.I)
+EXE_DROP = re.compile(r"\.(exe|scr|bat|cmd|ps1|vbs|vbe|js|hta|lnk)$", re.I)
+LIB_DROP = re.compile(r"\.(dll|so|dylib|jar)$", re.I)
+MINING_HOST = re.compile(r"(^|[.-])(pool|xmr|monero|stratum|nicehash|unmineable|nanopool|2miners|f2pool|hashvault|herominers|"
+                         r"minergate|ethermine|c3pool|supportxmr|moneroocean|miningpool|zpool|kryptex)([.-]|$)", re.I)
+STRATUM = re.compile(rb'"method"\s*:\s*"(login|mining\.(subscribe|authorize|submit|extranonce))"|stratum\+(tcp|ssl)|xmrig', re.I)
+# weight of each anti-analysis check: 3 = only useful to spot VMs/sandboxes, 1 = also asked by normal mods
+CHECK_WEIGHTS = {"container files": 3, "hardware vendor (DMI)": 3, "MAC address": 3, "JVM arguments": 2, "process list": 2,
+                 "mouse position": 2, "disk size": 2, "kernel / CPU info": 2, "memory size": 1, "screen size": 1,
+                 "computer name": 1, "CPU cores": 1, "hardware info (OSHI)": 1, "Discord running": 1, "COMPUTERNAME": 1,
+                 "USERNAME": 1, "PROCESSOR_IDENTIFIER": 1, "NUMBER_OF_PROCESSORS": 1}
+ANTI_ANALYSIS_SCORE = 6
+REFLECT_MEMBER = re.compile(r"(token|session|password|passwd|cookie|webhook|clipboard|unprotect|credential)", re.I)
+REFLECT_TARGET = re.compile(r"^(java\.lang\.Runtime#exec|java\.lang\.ProcessBuilder#start|java\.lang\.ClassLoader#defineClass|"
+                            r"java\.lang\.System#load|java\.lang\.Runtime#load|net\.minecraft\.client\.Minecraft#getUser|"
+                            r"net\.minecraft\.client\.User#)")
+
+
+def _sensitive_reflection(target: str) -> bool:
+    return bool(REFLECT_MEMBER.search(target.rpartition("#")[2]) or REFLECT_TARGET.match(target))
+
+
+THREAD_MIMIC = re.compile(r"^(Render thread|Server thread|Signal Dispatcher|Finalizer|Reference Handler|Common-Cleaner|"
+                          r"Attach Listener|Notification Thread|DestroyJavaVM|Worker-Main-\d+|IO-Worker-\d+|"
+                          r"Netty (Client|Server|Epoll|Local).*|Timer hack thread|Sound engine|Download-\d+|Realms.*|"
+                          r"JNA Cleaner|AWT-.*|Java2D.*|Keep-Alive-Timer|process reaper|HttpClient-\d+-Worker-\d+|"
+                          r"C[12] CompilerThread\d*|Service Thread|Monitor Deflation Thread|GC Thread#\d+)$")
+MINER_CPU_SECONDS = 30
+BARE_IP = re.compile(r"^\d{1,3}(\.\d{1,3}){3}$")
 
 
 def verify_chain(path: Path, key: bytes | None) -> dict[str, Any]:
@@ -787,6 +823,9 @@ def build_report(jar: Path, work: Path, canaries: dict[str, str], seconds: int, 
 
     # ---- network (sinkhole = ground truth, the mod cannot fake it)
     http, dns, tcp, canaries_sent, token_sent, tls_errors = [], [], [], [], [], 0
+    agents: dict[str, set] = {}
+    host_times: dict[str, list] = {}
+    stratum, pool_dns = [], []
     for e in sink:
         t = e.get("type")
         rel = _rel(None, start_epoch, e.get("t"))
@@ -795,6 +834,8 @@ def build_report(jar: Path, work: Path, canaries: dict[str, str], seconds: int, 
             if name and not GAME_HOSTS.search(name) and name not in dns:
                 dns.append(name)
                 tl(rel, "dns", f"looked up {name}")
+                if MINING_HOST.search(name):
+                    pool_dns.append(name)
         elif t in ("http", "tcp"):
             try:
                 body = base64.b64decode(e.get("body") or "")
@@ -804,6 +845,15 @@ def build_report(jar: Path, work: Path, canaries: dict[str, str], seconds: int, 
             blob += _decrypt_v10(blob, aes_key, canaries)
             host = str(e.get("host", ""))
             game = bool(GAME_HOSTS.search(host))
+            if any(STRATUM.search(b) for b in blob[:20]):
+                stratum.append({"host": host or f"port {e.get('port')}", "port": e.get("port")})
+                tl(rel, "miner", f"spoke the mining-pool protocol (Stratum) to {host or 'port ' + str(e.get('port'))}", "bad")
+            if t == "http" and not game:
+                ua = str((e.get("headers") or {}).get("user-agent", ""))[:160]
+                if ua:
+                    agents.setdefault(ua, set()).add(host)
+                if e.get("t") is not None:
+                    host_times.setdefault(host, []).append(float(e["t"]))
             for what, secret in canaries.items():
                 if not _contains(blob, secret):
                     continue
@@ -830,6 +880,7 @@ def build_report(jar: Path, work: Path, canaries: dict[str, str], seconds: int, 
     token_reads, files, procs, drops, sockets, errors = [], [], [], [], [], []
     probes, execs, delays, env_reads, stage2, loaders, dpapi = [], [], [], [], [], [], []
     clip_writes, capabilities = [], []
+    checks, reflection, threads, cpu, natives = [], [], [], [], []
     for e in events:
         t = e.get("type")
         by = e.get("by") or ""
@@ -873,6 +924,8 @@ def build_report(jar: Path, work: Path, canaries: dict[str, str], seconds: int, 
                 tl(rel, "delay", f"{_short_by(by)} wanted to wait {ms // 1000}s ({e.get('kind')}) - skipped", "warn")
         elif t == "env":
             env_reads.append({"what": e.get("what"), "by": by})
+            if by and e.get("what") in CHECK_WEIGHTS:
+                checks.append({"what": str(e.get("what")), "by": by})
         elif t == "clipboard" and e.get("op") == "write":
             text = str(e.get("text", ""))
             swap = bool(CRYPTO_ADDR.fullmatch(text.strip())) and text.strip() != str(e.get("planted", "")).strip()
@@ -881,6 +934,27 @@ def build_report(jar: Path, work: Path, canaries: dict[str, str], seconds: int, 
                                   else f"changed the clipboard to {text[:60]!r}"), "bad" if swap else "info")
         elif t == "capability":
             capabilities.append({"what": e.get("what"), "by": by})
+        elif t == "check" and by:
+            checks.append({"what": str(e.get("what")), "by": by})
+        elif t == "reflect" and by:
+            target = str(e.get("target", ""))
+            sensitive = _sensitive_reflection(target)
+            reflection.append({"target": target, "kind": e.get("kind"), "by": by, "sensitive": sensitive})
+            if sensitive:
+                tl(rel, "reflect", f"{_short_by(by)} reached for {target} via reflection", "warn")
+        elif t == "thread" and by:
+            name = str(e.get("name", ""))
+            mimic = bool(THREAD_MIMIC.match(name))
+            threads.append({"name": name, "by": by, "mimic": mimic})
+            if mimic:
+                tl(rel, "thread", f"{_short_by(by)} started a thread disguised as {name!r}", "warn")
+        elif t == "cpu" and by:
+            cpu.append({"thread": e.get("thread"), "seconds": int(e.get("seconds") or 0), "load": e.get("load"), "by": by})
+            if int(e.get("seconds") or 0) >= MINER_CPU_SECONDS:
+                tl(rel, "cpu", f"thread {e.get('thread')!r} of the mod kept a CPU core busy for {e.get('seconds')}s", "warn")
+        elif t == "native" and by:
+            natives.append({"lib": e.get("lib"), "ok": e.get("ok"), "by": by})
+            tl(rel, "native", f"{_short_by(by)} loaded the native library {str(e.get('lib'))[:100]}", "warn")
         elif t == "dpapi":
             dpapi.append({"by": by, "decoy": bool(e.get("decoy")), "direct": bool(e.get("direct"))})
             tl(rel, "dpapi", f"{_short_by(by)} decrypted Windows-protected data (DPAPI"
@@ -905,6 +979,51 @@ def build_report(jar: Path, work: Path, canaries: dict[str, str], seconds: int, 
     tampered = log_key is not None and not chain["ok"] and chain["events"] > 0
     stalled = chain["maxGap"] > 30 and status.get("phase") != "booting"
 
+    # ---- derived: anti-analysis score, spreading, CPU, network patterns, static scan
+    check_names = sorted({c["what"] for c in checks})
+    score = sum(CHECK_WEIGHTS.get(w, 0) for w in check_names)
+    anti = {"score": score, "checks": check_names, "threshold": ANTI_ANALYSIS_SCORE,
+            "evasive": score >= ANTI_ANALYSIS_SCORE and sum(1 for w in check_names if CHECK_WEIGHTS.get(w, 0) >= 2) >= 2}
+    jars_diff: dict[str, list] = {}
+    try:
+        jars_diff = json.loads((work / "out" / "jars.json").read_text())
+    except (OSError, ValueError):
+        pass
+    def winish(path: str) -> str:  # /sb/game/C:/Users/x or /sb/game/C:\\Users\\x -> C:\\Users\\x
+        if "/sb/game/C:" not in path:
+            return path
+        rest = path.split("/sb/game/C:", 1)[1].replace("/", "\\")
+        return "C:" + (rest if rest.startswith("\\") else "\\" + rest)
+    infected = [winish(p) for p in jars_diff.get("changed", []) if not p.endswith("/" + jar.name)]
+    dropped_jars = [winish(p) for p in jars_diff.get("added", [])]
+    end_t = max((x["t"] for x in timeline), default=0.0)
+    for path in infected:
+        tl(end_t, "spread", f"modified the jar {path}", "bad")
+    for path in dropped_jars:
+        tl(end_t, "spread", f"created the jar {path}", "warn")
+    persist_cmds = [c for c in procs + execs if PERSIST_CMD.search(c.get("cmd", ""))]
+    exe_drops = [d for d in drops if EXE_DROP.search(d) and not d.startswith("/sb/game/mods")]
+    lib_drops = [d for d in drops if LIB_DROP.search(d) and not d.startswith("/sb/game/")]
+    miner_threads = [c for c in cpu if c["seconds"] >= MINER_CPU_SECONDS]
+    beacons = []
+    for host, times in host_times.items():
+        times = sorted(times)
+        if len(times) >= 5:
+            gaps = [b - a for a, b in zip(times, times[1:])]
+            mean = sum(gaps) / len(gaps)
+            spread = (sum((g - mean) ** 2 for g in gaps) / len(gaps)) ** 0.5
+            beacons.append({"host": host, "count": len(times), "every": round(mean, 1),
+                            "regular": mean > 0 and spread / mean < 0.5})
+    bare_ips = sorted({h["host"] for h in http if BARE_IP.match(h["host"] or "")})
+    static = staticscan.scan(jar) if jar.is_file() else {}
+    static_sus, static_notes = staticscan.findings(static) if static else ([], [])
+    notes: list[str] = list(static_notes)
+    if any(c["what"] == "native library loading" for c in capabilities) and not natives:
+        notes.append("contains code that loads native libraries")
+    browser_ua = sorted(ua for ua in agents if ua.startswith("Mozilla/"))
+    if browser_ua:
+        notes.append("pretends to be a web browser in its requests (" + browser_ua[0][:60] + ")")
+
     # ---- verdict
     reasons_bad, reasons_sus = [], []
     if token_sent:
@@ -928,6 +1047,19 @@ def build_report(jar: Path, work: Path, canaries: dict[str, str], seconds: int, 
         reasons_bad.append("wrote autostart/persistence files")
     if tampered:
         reasons_bad.append("tampered with the sandbox's observer log")
+    if infected:
+        reasons_bad.append(f"modified {len(infected)} other mod jar(s) - it spreads to other mods/launchers (like fractureiser)")
+    if [d for d in dropped_jars if d.startswith("C:") and re.search(r"[/\\]mods[/\\]", d)]:
+        reasons_bad.append("dropped jar files into other launchers' mods folders")
+    if persist_cmds:
+        reasons_bad.append("set up autostart through " + ", ".join(sorted({PERSIST_CMD.search(c["cmd"]).group(0).split()[0].lower()
+                                                                        for c in persist_cmds})))
+    if exe_drops:
+        reasons_bad.append("dropped a program/script: " + ", ".join(sorted({d.replace("\\", "/").rsplit("/", 1)[-1] for d in exe_drops})[:3]))
+    if stratum:
+        reasons_bad.append("connected to a crypto mining pool (" + ", ".join(sorted({s["host"] for s in stratum})[:3]) + ")")
+    elif miner_threads and (pool_dns or static.get("minerStrings")):
+        reasons_bad.append("ran a crypto miner (busy CPU thread plus mining pool/miner code)")
     posts = [h for h in http if h["tag"] in ("webhook", "telegram", "paste", "upload") and h["method"] in ("POST", "PUT")]
     if posts and not reasons_bad:
         reasons_bad.append("uploaded data to " + ", ".join(sorted({h["host"] for h in posts})))
@@ -950,7 +1082,7 @@ def build_report(jar: Path, work: Path, canaries: dict[str, str], seconds: int, 
         reasons_sus.append(f"waited {longest // 60000 or 1} min before acting (time bomb, skipped by the sandbox)")
     if loaders:
         reasons_sus.append("loaded classes with its own class loader")
-    caps = sorted({c["what"] for c in capabilities} - {"screen pixels"})
+    caps = sorted({c["what"] for c in capabilities} - {"screen pixels", "native library loading"})
     if caps:
         reasons_sus.append("contains code for " + ", ".join(caps))
     if any(h["tag"] == "websocket" for h in http):
@@ -962,6 +1094,32 @@ def build_report(jar: Path, work: Path, canaries: dict[str, str], seconds: int, 
         reasons_sus.append("asked for the session token")
     if tcp:
         reasons_sus.append("opened raw connections on port " + ", ".join(str(t["port"]) for t in tcp[:5]))
+    if anti["evasive"]:
+        reasons_sus.append(f"checks whether it runs in a VM/sandbox ({len(check_names)} checks: " + ", ".join(check_names[:6]) + ")")
+    if miner_threads and not any("crypto miner" in r for r in reasons_bad):
+        top = max(miner_threads, key=lambda c: c["seconds"])
+        reasons_sus.append(f"kept a CPU core busy for {top['seconds']}s in its own thread {top['thread']!r} (crypto miner?)")
+    if pool_dns and not stratum:
+        reasons_sus.append("looked up mining pools (" + ", ".join(pool_dns[:3]) + ")")
+    sens = sorted({r["target"] for r in reflection if r["sensitive"]})
+    if sens:
+        reasons_sus.append("used reflection to reach " + ", ".join(sens[:3]))
+    mimic = sorted({t["name"] for t in threads if t["mimic"]})
+    if mimic:
+        reasons_sus.append("named its own thread like a system/game thread (" + ", ".join(mimic[:3]) + ")")
+    if natives:
+        reasons_sus.append("loaded native libraries (" + ", ".join(sorted({str(n['lib']).replace('\\', '/').rsplit('/', 1)[-1] for n in natives})[:3]) + ")")
+    if lib_drops:
+        reasons_sus.append("wrote library/jar files outside the game: " + ", ".join(sorted({d.rsplit("/", 1)[-1] for d in lib_drops})[:3]))
+    if dropped_jars and not any("dropped jar" in r for r in reasons_bad):
+        reasons_sus.append("created new jar files: " + ", ".join(d.replace("\\", "/").rsplit("/", 1)[-1] for d in dropped_jars[:3]))
+    regular = [b for b in beacons if b["regular"]]
+    if regular:
+        b = max(regular, key=lambda x: x["count"])
+        reasons_sus.append(f"contacted {b['host']} again and again ({b['count']} times, every ~{b['every']}s - beaconing?)")
+    if bare_ips:
+        reasons_sus.append("contacted bare IP addresses without a domain (" + ", ".join(bare_ips[:3]) + ")")
+    reasons_sus.extend(static_sus)
     if stalled and not tampered:
         reasons_sus.append(f"the observer went quiet for {int(chain['maxGap'])}s")
 
@@ -1009,6 +1167,15 @@ def build_report(jar: Path, work: Path, canaries: dict[str, str], seconds: int, 
         "delays": sorted(delays, key=lambda d: -d["ms"])[:30], "envReads": env_reads[:30], "stage2": stage2[:10],
         "loaders": loaders[:10], "dpapi": dpapi[:10], "clipboard": clip_writes[:20], "capabilities": capabilities[:20], "drops": drops[:100], "sockets": sockets[:100],
         "tlsErrors": tls_errors, "observerErrors": errors[:10], "timeline": timeline[:300],
+        "notes": notes[:10], "antiAnalysis": anti, "checks": checks[:60],
+        "reflection": sorted(reflection, key=lambda r: not r["sensitive"])[:60], "threads": threads[:40],
+        "cpu": cpu[:20], "natives": natives[:20],
+        "spread": {"infected": infected[:20], "droppedJars": dropped_jars[:20], "autostart": persist_cmds[:10],
+                   "programs": exe_drops[:20], "libraries": lib_drops[:20]},
+        "network": {"userAgents": [{"agent": ua, "hosts": sorted(h)[:5]} for ua, h in list(agents.items())[:15]],
+                    "repeated": sorted(beacons, key=lambda b: -b["count"])[:10], "bareIps": bare_ips[:10],
+                    "stratum": stratum[:10], "miningDns": pool_dns[:10]},
+        "static": static,
         "observer": {"signed": chain["signed"], "intact": chain["ok"], "problems": chain["problems"][:5],
                      "events": chain["events"], "maxGapSeconds": round(chain["maxGap"], 1), "tampered": tampered},
         "game": {"started": started_ok, "reachedTitle": bool(status.get("reachedTitle")),

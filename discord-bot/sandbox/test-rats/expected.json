@@ -1,13 +1,18 @@
 {
-  "webhook-stealer": {"verdict": "malicious", "summary": ["decoy session token", "fake Discord token"]},
-  "searcher":        {"verdict": "suspicious", "summary": ["looked for"]},
-  "time-bomb":       {"verdict": "malicious", "summary": ["decoy session token"], "nonempty": ["delays"]},
+  "camouflage": {"verdict": "suspicious", "summary": ["imitate"]},
+  "clean-clipboard": {"verdict": "nothing"},
+  "clean-config": {"verdict": "nothing"},
+  "clipper": {"verdict": "malicious", "summary": ["clipper"]},
   "dpapi-decryptor": {"verdict": "malicious", "summary": ["DPAPI", "fake Discord token"]},
-  "clipper":         {"verdict": "malicious", "summary": ["clipper"]},
-  "stage2-loader":   {"verdict": "malicious", "summary": ["ran code it downloaded"]},
-  "obfuscated":      {"verdict": "malicious", "summary": ["fake Discord token"]},
-  "vm-aware":        {"verdict": "malicious", "summary": ["fake Discord token"]},
-  "screenshot-c2":   {"verdict": "suspicious", "summary": ["screenshot", "WebSocket"]},
-  "clean-config":    {"verdict": "nothing"},
-  "clean-clipboard": {"verdict": "nothing"}
+  "evasive": {"verdict": "suspicious", "summary": ["VM/sandbox"]},
+  "miner": {"verdict": "malicious", "summary": ["mining pool"]},
+  "obfuscated": {"verdict": "malicious", "summary": ["fake Discord token"]},
+  "screenshot-c2": {"verdict": "suspicious", "summary": ["screenshot", "WebSocket"]},
+  "searcher": {"verdict": "suspicious", "summary": ["looked for"]},
+  "sneaky": {"verdict": "suspicious", "summary": ["reflection", "thread"]},
+  "spreader": {"verdict": "malicious", "summary": ["spreads", "autostart"]},
+  "stage2-loader": {"verdict": "malicious", "summary": ["ran code it downloaded"]},
+  "time-bomb": {"verdict": "malicious", "summary": ["decoy session token"], "nonempty": ["delays"]},
+  "vm-aware": {"verdict": "malicious", "summary": ["fake Discord token"]},
+  "webhook-stealer": {"verdict": "malicious", "summary": ["decoy session token", "fake Discord token"]}
 }

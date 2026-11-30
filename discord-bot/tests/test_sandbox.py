@@ -74,7 +74,8 @@ class AnalysisTest(unittest.TestCase):
     def report(self, events, sink=(), status=STATUS_OK, key="default"):
         key = self.key if key == "default" else key
         events = [{"type": "start", "epoch": int(START * 1000), "signed": key is not None, "t": 0}] + list(events)
-        work = make_work(self.tmp, events, list(sink), status, key)
+        work = make_work(Path(tempfile.mkdtemp(dir=self.tmp)), events, list(sink), status, key)
+        self.last_work = work
         return orchestrator.build_report(Path("mod.jar"), work, CANARIES, 120, 130.0, log_key=key)
 
     def test_clean_run(self):
@@ -96,6 +97,47 @@ class AnalysisTest(unittest.TestCase):
         self.assertTrue(any("time bomb" in x for x in [r["summary"]]) or r["delays"])
         times = [e["t"] for e in r["timeline"]]
         self.assertEqual(times, sorted(times))
+
+    def test_anti_analysis_score(self):
+        weak = self.report([{"type": "check", "what": w, "by": "perf.Mod.init", "t": 9000}
+                            for w in ("CPU cores", "memory size", "screen size")])
+        self.assertEqual(weak["verdict"], "nothing")  # a performance mod asking for cores/RAM/screen is normal
+        self.assertFalse(weak["antiAnalysis"]["evasive"])
+        strong = self.report([{"type": "check", "what": w, "by": "com.evil.Rat.run", "t": 9000}
+                              for w in ("MAC address", "container files", "mouse position", "CPU cores")])
+        self.assertEqual(strong["verdict"], "suspicious")
+        self.assertIn("VM/sandbox", strong["summary"])
+        self.assertGreaterEqual(strong["antiAnalysis"]["score"], 6)
+
+    def test_miner_and_network_patterns(self):
+        login = b'{"id":1,"method":"login","params":{"agent":"XMRig/6.21.0"}}'
+        sink = [{"type": "tcp", "port": 3333, "bodyLen": len(login), "body": base64.b64encode(login).decode(), "t": START + 90}]
+        sink += [{"type": "http", "method": "GET", "host": "203.0.113.7", "path": "/cmd", "headers": {"user-agent": "Mozilla/5.0"},
+                  "bodyLen": 0, "body": "", "tag": "", "t": START + 80 + 5 * i} for i in range(6)]
+        r = self.report([{"type": "cpu", "thread": "hash-0", "seconds": 30, "load": 99, "by": "com.evil.M.run", "t": 100000}], sink)
+        self.assertEqual(r["verdict"], "malicious")
+        self.assertIn("mining pool", r["summary"])
+        self.assertTrue(r["network"]["repeated"][0]["regular"])
+        self.assertEqual(r["network"]["bareIps"], ["203.0.113.7"])
+        self.assertTrue(any("web browser" in n for n in r["notes"]))
+
+    def test_reflection_threads_and_spreading(self):
+        events = [{"type": "reflect", "target": "net.minecraft.client.User#getAccessToken", "kind": "method", "by": "x.Y.z", "t": 9000},
+                  {"type": "reflect", "target": "com.google.gson.Gson#toJson", "kind": "method", "by": "x.Y.z", "t": 9000},
+                  {"type": "thread", "name": "Render thread", "by": "x.Y.z", "t": 9000},
+                  {"type": "thread", "name": "my-worker", "by": "x.Y.z", "t": 9000}]
+        r = self.report(events)
+        self.assertEqual(r["verdict"], "suspicious")
+        self.assertIn("reflection", r["summary"])
+        self.assertIn("Render thread", r["summary"])
+        self.assertNotIn("my-worker", r["summary"])
+        work = self.last_work
+        (work / "out" / "jars.json").write_text(json.dumps({"changed": [
+            "/sb/game/C:\\Users\\Lea\\AppData\\Roaming\\PrismLauncher\\instances\\X\\minecraft\\mods\\a.jar"], "added": [], "removed": []}))
+        r = orchestrator.build_report(Path("mod.jar"), work, CANARIES, 120, 130.0, log_key=self.key)
+        self.assertEqual(r["verdict"], "malicious")
+        self.assertIn("spreads", r["summary"])
+        self.assertTrue(r["spread"]["infected"][0].startswith("C:\\Users\\Lea"))
 
     def test_suspicious_probe_and_time_bomb(self):
         r = self.report([
@@ -443,7 +485,7 @@ def test_test_rats_have_expectations():
         assert exp["verdict"] in ("malicious", "suspicious", "nothing"), mod
         src = (rats / "src" / "mods" / f"{mod}.java").read_text()
         # every address is built on HOST (*.invalid): a test mod can never reach a real server
-        for m in re.finditer(r'"[a-z]+://[^"]*"', src):
+        for m in re.finditer(r'"[a-z+]+://[^"]*"', src):
             assert src[m.end():].lstrip().startswith("+ HOST"), (mod, m.group())
     assert 'HOST = "antirat-test.invalid"' in (rats / "src" / "Base.java").read_text()
 
@@ -454,3 +496,37 @@ def test_testsuite_check():
     assert testsuite.check("clipper", {"verdict": "malicious", "summary": "The mod ... (clipper).", "clipboard": [1]}, exp) == []
     bad = testsuite.check("clipper", {"verdict": "nothing", "summary": "", "clipboard": []}, exp)
     assert len(bad) == 3
+
+
+class StaticScanTest(unittest.TestCase):
+    def jar(self, files: dict[str, bytes]) -> Path:
+        import zipfile
+        path = Path(tempfile.mkdtemp()) / "m.jar"
+        with zipfile.ZipFile(path, "w") as z:
+            for name, data in files.items():
+                z.writestr(name, data)
+        return path
+
+    def test_camouflage_and_hidden_content(self):
+        from sandbox import staticscan
+        cls = b"\xca\xfe\xba\xbe\x00\x00\x00\x41\x00\x02\x01\x00\x15stratum+tcp://pool.x:1"
+        pe = b"MZ" + b"\x00" * 58 + (64).to_bytes(4, "little") + b"PE\x00\x00" + b"\x00" * 200
+        r = staticscan.scan(self.jar({"fabric.mod.json": b'{"id": "evil"}', "net/fabric/impl/peekWyxzrl.class": cls,
+                                      "net/fabric/impl/kDmnjxe.class": cls, "net/fabric/impl/qzxtrbnk.class": cls,
+                                      "net/fabric/impl/Loader.class": cls, "net/fabric/impl/con.class": cls,
+                                      "assets/logo.png": pe, "natives/libfoo.so": b"\x7fELF\x02\x01\x01" + b"\x00" * 9 + b"\x03" + b"\x00" * 100}))
+        sus, notes = staticscan.findings(r)
+        self.assertEqual(r["mimicry"][0]["imitates"], "net.fabricmc")
+        self.assertIn("stratum+tcp://", r["minerStrings"])
+        self.assertTrue(any("hidden program: logo.png" in x for x in sus))
+        self.assertTrue(any("native libraries (libfoo.so)" in n for n in notes))
+        self.assertTrue(any("randomly generated" in n for n in notes))
+        self.assertEqual(r["oddNames"][0]["why"], "Windows reserved name")
+
+    def test_normal_mod_is_clean(self):
+        from sandbox import staticscan
+        cls = b"\xca\xfe\xba\xbe\x00\x00\x00\x41\x00\x02\x01\x00\x05hello"
+        r = staticscan.scan(self.jar({"fabric.mod.json": b'{"id": "minimap"}', "com/example/minimap/MinimapMod.class": cls,
+                                      "com/example/minimap/HttpConfigScreen.class": cls, "com/example/minimap/mixin/GuiMixin.class": cls,
+                                      "com/google/gson/Gson.class": cls, "com/example/minimap/WaypointStore.class": cls}))
+        self.assertEqual(staticscan.findings(r), ([], []))

@@ -17,11 +17,14 @@ for ((i = 0; i < ${#plain}; i++)); do
 done
 for src in src/mods/*.java; do
   id=$(basename "$src" .java)
-  pkg=${id//-/_}
+  pkg=de.antirat.testrats.${id//-/_}
+  # a "// PKG: a.b.c" line in the source picks another package (the camouflage test imitates Fabric's)
+  override=$(sed -n 's|^// PKG: *\([A-Za-z0-9_.]*\).*|\1|p' "$src" | head -1)
+  [ -n "$override" ] && pkg=$override
   dir=build/$id
   mkdir -p "$dir/src" "$dir/classes"
-  sed "s/PKG/$pkg/" src/Base.java > "$dir/src/Base.java"
-  { echo "package de.antirat.testrats.$pkg;"; sed "s/OBF_PATH/$OBF/" "$src"; } > "$dir/src/Main.java"
+  sed "s/de\.antirat\.testrats\.PKG/$pkg/" src/Base.java > "$dir/src/Base.java"
+  { echo "package $pkg;"; sed "s/OBF_PATH/$OBF/" "$src"; } > "$dir/src/Main.java"
   javac --release 21 -nowarn -cp build/stubclasses -d "$dir/classes" "$dir/src/Base.java" "$dir/src/Main.java"
   cat > "$dir/classes/fabric.mod.json" <<JSON
 {
@@ -33,7 +36,7 @@ for src in src/mods/*.java; do
   "authors": ["DebugSticq"],
   "license": "MIT",
   "environment": "client",
-  "entrypoints": { "client": ["de.antirat.testrats.$pkg.Main"] },
+  "entrypoints": { "client": ["$pkg.Main"] },
   "depends": { "fabricloader": ">=0.15.0", "minecraft": "*", "java": ">=21" }
 }
 JSON

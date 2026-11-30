@@ -35,7 +35,7 @@ CA_DIR = os.environ.get("SB_CA", "/ca")
 DNS_PORT = int(os.environ.get("SB_DNS_PORT", "53"))
 HTTP_PORTS = [int(p) for p in os.environ.get("SB_HTTP_PORTS", "80,8080,8000,3000,5000").split(",") if p]
 HTTPS_PORTS = [int(p) for p in os.environ.get("SB_HTTPS_PORTS", "443,8443,2053,2083,2087,2096").split(",") if p]
-TCP_PORTS = [int(p) for p in os.environ.get("SB_TCP_PORTS", "21,25,465,587,1337,4444,5555,6667,7777,9001,9999").split(",") if p]
+TCP_PORTS = [int(p) for p in os.environ.get("SB_TCP_PORTS", "21,25,465,587,1337,3333,3334,4444,5555,6667,7777,8333,9001,9999,10128,10343,14433,14444,20128,45700").split(",") if p]
 MAX_BODY = 2 * 1024 * 1024
 MAX_LOG_BYTES = 50 * 1024 * 1024
 # The "public IP" of the fake PC: a Deutsche Telekom home line (set per run by the orchestrator)
