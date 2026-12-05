@@ -1049,7 +1049,11 @@ function requestDetails(x) {
   if (x.body) parts.push(h("div", { class: "muted small", text: "Body" + (x.bodyCut ? " (first 4000 characters)" : "") }), h("pre", { text: x.body }));
   if (x.bodyHex) parts.push(h("div", { class: "muted small", text: `Body: ${x.binary || "binary data"} (first bytes as hex)` }), h("pre", { text: x.bodyHex }));
   (x.layers || []).forEach((l, i) => parts.push(h("div", { class: "muted small", text: `Decoded layer ${i + 1} (base64 / gzip / URL-encoding / zip inside the body)` }), h("pre", { text: l })));
-  if (!parts.length) parts.push(h("p", { class: "muted small", text: x.bytes ? "Content not kept (only the first requests of a run are stored)." : "No body - the request itself (URL) is all it sent." }));
+  if (!parts.length) {
+    const old = x.headers === undefined;  // reports from before engine 12 have no request contents at all
+    parts.push(h("p", { class: "muted small", text: old ? "This report is older than the request recording - press \u201cRun again\u201d (and \u201cDon't reuse cached result\u201d) to see what was sent."
+      : x.bytes ? "Content not kept (only the first 80 requests of a run are stored)." : "No body - the request itself (URL) is all it sent." }));
+  }
   const copyText = [`${x.method || "TCP"} ${x.host || ""}${x.path || ""}${x.port ? " port " + x.port : ""}`, ...hd.map(([k, v]) => `${k}: ${v}`), "", x.body || x.bodyHex || "", ...(x.layers || []).map((l) => "\n--- decoded ---\n" + l)].join("\n");
   parts.push(h("button", { class: "ghost small", type: "button", text: "Copy request", onclick: () => copy(copyText) }));
   return h("div", { class: "reqbody" }, parts);
