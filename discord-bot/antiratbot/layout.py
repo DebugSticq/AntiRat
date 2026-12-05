@@ -136,6 +136,14 @@ REVIEW_TAGS = (
     ForumTagSpec("Rejected", "ar_danger", moderated=True),
     ForumTagSpec("Needs info", "ar_warn", moderated=True),
 )
+ARCHIVE_TAGS = (
+    ForumTagSpec("Known rat", "ar_danger"),
+    ForumTagSpec("Suspicious", "ar_warn"),
+    ForumTagSpec("Sandbox: malicious", "ar_sandbox"),
+    ForumTagSpec("Sandbox: suspicious", "ar_eye"),
+    ForumTagSpec("Sandbox: nothing", "ar_safe"),
+    ForumTagSpec("Inconclusive", "ar_queue"),
+)
 SUGGESTION_TAGS = (
     ForumTagSpec("Mod", "ar_logo"),
     ForumTagSpec("Scanner", "ar_scan"),
@@ -180,6 +188,9 @@ CATEGORIES: list[CategorySpec] = [
         ChannelSpec("reviews", "🌟・review-requests", "forum", "reports",
                     "Review requests created with /verify-request. The bot scans each file (static, sandbox, "
                     "VirusTotal), a reviewer decides. Reviewed files get a ★ in AntiRat.", tags=REVIEW_TAGS),
+        ChannelSpec("archive", "🗂️・scan-archive", "forum", "reports",
+                    "Every suspicious scan and every sandbox report - one post per file. Search by mod name or "
+                    "SHA-256 before you download something.", tags=ARCHIVE_TAGS),
     )),
     CategorySpec("community", "💬 COMMUNITY", (
         ChannelSpec("general", "💬・general", "text", "member_rw", "Chat about anything AntiRat and Minecraft."),

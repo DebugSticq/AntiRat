@@ -141,9 +141,40 @@ def scan_progress_embed(filename: str, step: str) -> discord.Embed:
                          description=f"**{clip(filename, 80)}**\n-# {step}")
 
 
+_HINTS: list[tuple[str, str]] = [
+    (r"file too large", "Upload a smaller file, or post a download link instead (`/scan-url`)."),
+    (r"expired", "Upload the file again - uploads are kept for 2 hours."),
+    (r"scanner not ready|java", "The scanner is starting or updating. Try again in a minute."),
+    (r"timed? ?out|timeout", "It took too long. Try again; big or heavily obfuscated mods can take longer."),
+    (r"http (403|404|410)", "The link did not lead to a file. Copy the direct download link (right-click the download button)."),
+    (r"not on the allow list|only https links", "Only links to known download sites are scanned (Modrinth, CurseForge, GitHub, Discord …)."),
+    (r"does not point to a jar", "The link has to end in a .jar download."),
+    (r"bad ?zip|not a zip|zip file", "This is not a valid .jar - the file is damaged or not a mod."),
+    (r"worker answered|connection refused|cannot connect|sandbox is not|offline", "The sandbox is offline right now. The team gets an alarm; please try again later."),
+    (r"limit reached|slow down", "You hit the limit for now - wait a few minutes."),
+]
+
+
+def friendly(reason: str) -> str:
+    """The error plus what the user can do about it."""
+    reason = str(reason or "unknown error").strip()
+    for rx, hint in _HINTS:
+        if re.search(rx, reason, re.I):
+            return f"{clip(reason, 300)}\n{e('help')} {hint}"
+    return f"{clip(reason, 300)}\n{e('help')} Try again. If it keeps happening, tell the server staff (or use /report)."
+
+
 def scan_error_embed(filename: str, reason: str) -> discord.Embed:
     return discord.Embed(colour=GREY, title=f"{e('warn')}  Scan failed",
-                         description=f"**{clip(filename, 80)}**\n{clip(reason, 500)}")
+                         description=f"**{clip(filename, 80)}**\n{friendly(reason)}")
+
+
+def removed_notice(r: ScanResult, author: discord.abc.User) -> str:
+    """Top line of a result card when the message with the file was deleted."""
+    what = "a known rat" if r.blocklisted else "highly suspicious"
+    return (f"### {e('danger')} Dangerous file removed\n{author.mention} posted **{clip(r.file, 80)}**. AntiRat rates it as "
+            f"**{what}** ({r.score} pts), so the message was removed to protect others.\n"
+            f"-# Downloaded this mod somewhere? Use `/hacked` right now.")
 
 
 def removed_embed(r: ScanResult, author: discord.abc.User) -> discord.Embed:
@@ -403,6 +434,8 @@ def help_embed(bot_user: discord.abc.User | None, sandbox: bool) -> discord.Embe
                      value="Run a jar in the isolated, offline Minecraft sandbox and see what it does", inline=False)
     em.add_field(name=f"{e('link')} `/scan-url`", value="Check a jar behind a download link without downloading it",
                  inline=False)
+    em.add_field(name=f"{e('info')} Right-click → Apps → Scan with AntiRat",
+                 value="Check the jar or download link in any message - only you see the result", inline=False)
     em.add_field(name=f"{e('hash')} `/hash`", value="Look up a SHA-256 or SHA-1 on the blocklist", inline=False)
     em.add_field(name=f"{e('report')} `/report`", value="Report a rat - moderators review it", inline=False)
     em.add_field(name=f"{e('star')} `/verify-request`", value="Ask the team to review a mod file (★ in AntiRat, "
@@ -410,6 +443,9 @@ def help_embed(bot_user: discord.abc.User | None, sandbox: bool) -> discord.Embe
     em.add_field(name=f"{e('help')} `/hacked`", value="Step-by-step guide if you ran a rat", inline=False)
     em.add_field(name=f"{e('ticket')} Private help", value="Button in #i-got-ratted opens a private thread with the "
                                                           "moderators", inline=False)
+    em.add_field(name=f"{e('folder')} Staff: `/panel` · `/language` · `/setup`",
+                 value="Info panel with buttons, German or English results, server layout (incl. #scan-archive)",
+                 inline=False)
     em.add_field(name=f"{e('logo')} `/about` · `/download` · `/stats` · `/status` · `/invite`",
                  value="Info, official download, statistics, is everything working, add the bot / join us",
                  inline=False)

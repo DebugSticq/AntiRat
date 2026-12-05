@@ -20,6 +20,10 @@ layout with one command. Everything uses slash commands.
 | `/status` | Is everything working (scanner, sandbox, GitHub, VirusTotal) |
 | `/setup` | Admin: creates roles, channels, permissions, AutoMod, server settings and info panels |
 | `/dashboard` | Admins: one-time login link to the admin dashboard (live sandbox runs, history, scans, audit) |
+| `/panel` | Staff: posts the info panel (buttons: check a mod, how it works, report a rat, I got ratted) |
+| `/language` | Staff: scan and sandbox results in English or German for this server |
+| `/profile` | Bot owner: sets the bot's banner (pixel art) and About Me text |
+| Right-click → Apps → **Scan with AntiRat** | Checks the jars and download links of any message, only you see the result |
 
 Automatic features:
 * every `.jar` and every download link to a jar (Discord, GitHub, Modrinth, CurseForge, GitLab, Codeberg, Dropbox) is
@@ -32,7 +36,26 @@ Automatic features:
 * leaked tokens and webhook URLs are deleted with a DM explaining what to do, members verify with a button, ping
   roles are self-assignable, new AntiRat releases and blocklist updates are announced
 * new reviewed files are announced in #reviewed-mods as soon as the signed rules are live
-* 40 custom pixel-art emojis (application emojis, uploaded automatically; `assets/make_emojis.py` draws them)
+* 60 custom pixel-art emojis (application emojis, uploaded automatically; `assets/make_emojis.py` draws them),
+  including segments for risk and progress bars
+
+How results look:
+* **result cards** (Discord's newer message layout): a pixel-art picture at the top with the mod's own icon, name,
+  verdict and risk bar, then the verdict, the three most important findings and buttons. **Details** opens the full
+  report (all findings, all hosts, the timeline) only for the person who clicks, with pages; it keeps working after
+  a restart (stored in `data/details`, the last 3000 reports).
+* **one live message per sandbox run**: queued → starting the game → in the world → analysing, with a progress bar
+  that moves every few seconds; it turns into the result card with the last picture of the game screen. A malicious
+  result pings the requester in a short reply.
+* errors say what to do next (file too big → post a link, link not a file → copy the direct download link, …).
+* **#scan-archive** (forum, created by `/setup`): every suspicious scan and every sandbox report, one post per file
+  with tags (known rat, suspicious, sandbox: malicious/suspicious/nothing) - members can search it before they
+  download something.
+* **weekly digest** every Monday in the mod log: mods scanned, rats found, most flagged files, compared with the week
+  before.
+* rotating status ("1,234 mods scanned", "56 rats caught", …).
+* pictures need Pillow (in `requirements.txt`); the fonts are Pixelify Sans and Silkscreen (`assets/fonts`, SIL Open
+  Font License). Without Pillow the cards simply have no picture.
 
 ## 1. Create the bot (Discord Developer Portal)
 

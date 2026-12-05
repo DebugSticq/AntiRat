@@ -391,8 +391,9 @@ class SandboxManager:
         job_id = uuid.uuid4().hex[:12]
         copy = self.dir / f"{job_id}.jar"
         await asyncio.to_thread(shutil.copyfile, path, copy)  # uploads/ is cleaned after 2 h, the queue may be longer
-        job = Job(job_id, str(copy), user_id, display, channel_id, status_id, reply_to_id, guild_id,
-                  requester or {}, fresh)
+        requester = dict(requester or {})
+        requester["jobId"] = job_id  # lets the bot find this run in the worker's live view (progress bar)
+        job = Job(job_id, str(copy), user_id, display, channel_id, status_id, reply_to_id, guild_id, requester, fresh)
         self.history[user_id].append(time.monotonic())
         async with self.cond:
             self.pending.append(job)

@@ -54,7 +54,17 @@ FALLBACK = {
     "ar_revoke": "➖",
     "ar_partner": "🤝",
     "ar_invite": "📨",
+    "ar_bait": "🪝",
+    "ar_game": "🎮",
+    "ar_info": "ℹ️",
+    "ar_chart": "📊",
+    "ar_folder": "🗂️",
 }
+# bar segments (left / middle / right × green, yellow, red, blue, empty)
+_SQUARE = {"g": "🟩", "y": "🟨", "r": "🟥", "b": "🟦", "e": "⬛"}
+for _part in "lmr":
+    for _k, _sq in _SQUARE.items():
+        FALLBACK[f"ar_bar_{_part}_{_k}"] = _sq
 
 _resolved: dict[str, str] = {}
 
@@ -84,6 +94,18 @@ def bar(value: int, maximum: int, width: int = 12) -> str:
     """Score bar like ▰▰▰▰▱▱▱▱ (capped)."""
     filled = 0 if maximum <= 0 else max(0, min(width, round(width * value / maximum)))
     return "▰" * filled + "▱" * (width - filled)
+
+
+def emoji_bar(value: float, maximum: float, colour: str = "g", width: int = 10) -> str:
+    """Pixel bar from the custom segment emojis, e.g. emoji_bar(7, 10, "y"). colour: g | y | r | b."""
+    filled = 0 if maximum <= 0 else max(0, min(width, round(width * value / maximum)))
+    if 0 < value and filled == 0:
+        filled = 1  # something is there - show it
+    out = []
+    for i in range(width):
+        part = "l" if i == 0 else "r" if i == width - 1 else "m"
+        out.append(e(f"bar_{part}_{colour if i < filled else 'e'}"))
+    return "".join(out)
 
 
 def clip(text: str, limit: int) -> str:

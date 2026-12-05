@@ -18,10 +18,9 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from .. import embeds, i18n
+from .. import embeds, results
 from ..antirat import sha256_file
 from ..theme import RED, e
-from ..views import scan_view
 
 if TYPE_CHECKING:
     from ..bot import AntiRatBot
@@ -127,20 +126,21 @@ class Links(commands.Cog):
     @app_commands.checks.cooldown(3, 60.0, key=lambda i: i.user.id)
     async def scan_url_cmd(self, interaction: discord.Interaction, url: str, private: bool = False) -> None:
         await interaction.response.defer(ephemeral=private, thinking=True)
+        scan = self.bot.get_cog("Scan")
         try:
             from .scan import scan_ctx
             result, path, name = await self.scan_url(url.strip(), scan_ctx(interaction.user, interaction.channel, "/scan-url"))
         except Exception as ex:
-            await interaction.followup.send(embed=embeds.scan_error_embed(url[:80], str(ex)), ephemeral=private)
+            await interaction.followup.send(view=scan.error_view(url[:80], str(ex), interaction.guild),  # type: ignore[union-attr]
+                                            ephemeral=private)
             return
-        scan = self.bot.get_cog("Scan")
         auto = scan.wants_sandbox(result) and not private  # type: ignore[union-attr]
-        note = f"{e('queue')} Queued automatically - the report follows below." if auto else ""
-        em = i18n.localize(embeds.scan_embed(result, interaction.user, self.bot.user, note), i18n.lang_of(self.bot, interaction.guild))
-        em.add_field(name=f"{e('link')} Source", value=f"<{url[:200]}>", inline=False)
-        msg = await interaction.followup.send(embed=em, view=scan_view(
-            result.sha256, self.bot.sandbox.enabled and not auto, community=self.bot.community_link(interaction.guild)),
-            ephemeral=private, wait=True)
+        note = "Queued automatically - the report follows below." if auto else ""
+        view, atts = await scan.result_view(result, interaction.user, path, interaction.guild, note=note,  # type: ignore[union-attr]
+                                            source=f"<{url[:200]}>", sandbox_button=not auto)
+        msg = await interaction.followup.send(view=view, files=results.as_files(atts), ephemeral=private, wait=True)
+        if not private:
+            await scan.archive(interaction.guild, result, path, interaction.user)  # type: ignore[union-attr]
         if auto:
             await scan.enqueue(path, name, interaction.user, msg.channel, reply_to=msg,  # type: ignore[union-attr]
                                source="/scan-url (auto)")
@@ -163,7 +163,8 @@ class Links(commands.Cog):
                     result, path, name = await self.scan_url(url, scan_ctx(message.author, message.channel, "link"))
             except Exception as ex:
                 if in_scan_channel:
-                    await message.reply(embed=embeds.scan_error_embed(url[:80], str(ex)), mention_author=False)
+                    await message.reply(view=scan.error_view(url[:80], str(ex), message.guild),  # type: ignore[union-attr]
+                                        mention_author=False)
                 continue
             danger = scan.dangerous(result)  # type: ignore[union-attr]
             if danger and not removed:
@@ -176,13 +177,15 @@ class Links(commands.Cog):
                     f"{e('danger')} Removed a link to a dangerous jar",
                     f"{message.author.mention} in {message.channel.mention}: **{name}** ({result.score} pts)\n"
                     f"<{url[:300]}>\n`{result.sha256}`", RED))
-            em = i18n.localize(embeds.scan_embed(result, message.author, self.bot.user), i18n.lang_of(self.bot, message.guild))
-            em.add_field(name=f"{e('link')} Source", value="link removed" if removed else f"<{url[:200]}>", inline=False)
-            view = scan_view(result.sha256, self.bot.sandbox.enabled, community=self.bot.community_link(message.guild))
+            notice = embeds.removed_notice(result, message.author) if removed else ""
+            view, atts = await scan.result_view(result, message.author, path, message.guild, notice=notice,  # type: ignore[union-attr]
+                                                source="link removed" if removed else f"<{url[:200]}>")
             if removed:
-                await message.channel.send(embeds=[embeds.removed_embed(result, message.author), em], view=view)
+                await message.channel.send(view=view, files=results.as_files(atts),
+                                           allowed_mentions=discord.AllowedMentions.none())
             elif in_scan_channel or result.verdict in ("suspicious", "rat"):
-                await message.reply(embed=em, view=view, mention_author=False)
+                await message.reply(view=view, files=results.as_files(atts), mention_author=False)
+            await scan.archive(message.guild, result, path, message.author)  # type: ignore[union-attr]
 
     async def cog_app_command_error(self, interaction: discord.Interaction, error: app_commands.AppCommandError):
         msg = (f"{e('queue')} Slow down - try again in {error.retry_after:.0f}s."

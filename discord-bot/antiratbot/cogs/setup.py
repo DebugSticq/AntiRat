@@ -9,6 +9,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from .. import embeds, i18n, layout
+from .. import panels as panel_buttons
 from ..theme import FALLBACK, GREEN, YELLOW, e
 from ..views import HelpTicketView, RolesView, VerifyView, link_view
 
@@ -269,13 +270,17 @@ class Setup(commands.Cog):
         repo = self.bot.cfg.github_repo
         links = link_view(("GitHub", f"https://github.com/{repo}", "logo"),
                           ("Download", f"https://github.com/{repo}/releases/latest", "update"))
+        lang = i18n.lang_of(self.bot, guild)
+        for item in panel_buttons.buttons_view(lang, ("scan", "report", "hacked")).children:
+            links.add_item(item)
         panels = [
             ("welcome", "welcome", embeds.welcome_embed(guild, mentions), links, False),
             ("rules", "rules", embeds.rules_embed(), None, False),
             ("verify", "verify", embeds.verify_embed(), VerifyView(), False),
             ("roles", "roles", embeds.roles_embed(), RolesView(), False),
             ("faq", "faq", embeds.faq_embed(), None, False),
-            ("scan", "scan", embeds.scan_info_embed(self.bot.cfg.sandbox_enabled, self.bot.cfg.max_jar_mb), None, True),
+            ("scan", "scan", embeds.scan_info_embed(self.bot.cfg.sandbox_enabled, self.bot.cfg.max_jar_mb),
+             panel_buttons.buttons_view(lang, ("scan", "how")), True),
             ("ratted", "ratted", embeds.hacked_embed(self.bot.user), HelpTicketView(), True),
             ("staff", "staff", embeds.staff_info_embed(), None, True),
             ("verified", "verified", embeds.reviews_info_embed(repo), link_view(

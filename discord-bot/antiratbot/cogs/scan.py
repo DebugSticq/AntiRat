@@ -1,6 +1,7 @@
 """/scan, /sandbox and the automatic scan of every uploaded jar."""
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import time
@@ -12,11 +13,10 @@ import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 
-from .. import embeds, i18n
+from .. import cards, embeds, i18n, results
 from ..antirat import ScanResult, sha256_file
 from ..sandbox import Job, SandboxReport
 from ..theme import RED, e
-from ..views import scan_view
 
 if TYPE_CHECKING:
     from ..bot import AntiRatBot
@@ -43,10 +43,39 @@ class Scan(commands.Cog):
     def __init__(self, bot: "AntiRatBot"):
         self.bot = bot
         self.cleanup.start()
+        self.live_loop.start()
         bot.sandbox.handler = self
+        self.live_state: dict[str, tuple[int, int]] = {}   # job id -> (stage, percent) last shown
+        self.screens: dict[str, bytes] = {}                # job id -> last picture of the game screen
+        self.icons: dict[str, bytes | None] = {}           # job id -> mod icon (for the result card)
 
     def cog_unload(self) -> None:
         self.cleanup.cancel()
+        self.live_loop.cancel()
+
+    # ------------------------------------------------------------------------------- result cards
+    async def result_view(self, result: ScanResult, user: discord.abc.User | None, path: Path | None,
+                          guild: discord.Guild | None, *, note: str = "", notice: str = "", source: str = "",
+                          sandbox_button: bool = True):
+        icon = await asyncio.to_thread(cards.mod_icon, path) if path is not None else None
+        return await asyncio.to_thread(
+            results.scan_layout, self.bot, result, user, note=note, icon=icon, lang=i18n.lang_of(self.bot, guild),
+            sandbox=self.bot.sandbox.enabled and sandbox_button, community=self.bot.community_link(guild),
+            notice=notice, source=source)
+
+    async def archive(self, guild: discord.Guild | None, result: ScanResult, path: Path | None,
+                      user: discord.abc.User | None) -> None:
+        """Suspicious results and known rats also go to the scan-archive forum (if the server has one)."""
+        extras = self.bot.get_cog("Extras")
+        if extras is None or guild is None or result.verdict not in ("rat", "suspicious"):
+            return
+        try:
+            await extras.archive_scan(guild, result, path, user)  # type: ignore[union-attr]
+        except Exception:
+            log.exception("scan archive")
+
+    def error_view(self, name: str, reason: str, guild: discord.Guild | None, title: str = "Scan failed"):
+        return results.error_card(name, reason, i18n.lang_of(self.bot, guild), title)
 
     # ------------------------------------------------------------------------------- shared logic
     async def fetch(self, att: discord.Attachment) -> Path:
@@ -125,15 +154,16 @@ class Scan(commands.Cog):
         try:
             result, path = await self.scan_attachment(file, scan_ctx(interaction.user, interaction.channel, "/scan"))
         except Exception as ex:
-            await interaction.followup.send(embed=embeds.scan_error_embed(file.filename, str(ex)), ephemeral=private)
+            await interaction.followup.send(view=self.error_view(file.filename, str(ex), interaction.guild),
+                                            ephemeral=private)
             return
         auto = self.wants_sandbox(result) and not private  # private results can't receive a late report
-        note = f"{e('queue')} Queued automatically - the report follows below." if auto else ""
-        msg = await interaction.followup.send(
-            embed=i18n.localize(embeds.scan_embed(result, interaction.user, self.bot.user, note),
-                                i18n.lang_of(self.bot, interaction.guild)),
-            view=scan_view(result.sha256, self.bot.sandbox.enabled and not auto,
-                           community=self.bot.community_link(interaction.guild)), ephemeral=private, wait=True)
+        note = "Queued automatically - the report follows below." if auto else ""
+        view, atts = await self.result_view(result, interaction.user, path, interaction.guild, note=note,
+                                            sandbox_button=not auto)
+        msg = await interaction.followup.send(view=view, files=results.as_files(atts), ephemeral=private, wait=True)
+        if not private:
+            await self.archive(interaction.guild, result, path, interaction.user)
         if auto:
             await self.enqueue(path, result.name or file.filename, interaction.user, msg.channel, reply_to=msg,
                                source="/scan (auto)")
@@ -162,11 +192,9 @@ class Scan(commands.Cog):
         try:
             path = await self.fetch(file)
         except Exception as ex:
-            await interaction.followup.send(embed=embeds.scan_error_embed(file.filename, str(ex)))
+            await interaction.followup.send(view=self.error_view(file.filename, str(ex), interaction.guild))
             return
-        msg = await interaction.followup.send(embed=embeds.sandbox_queued_embed(file.filename,
-                                                                                self.bot.sandbox.position() + 1),
-                                              wait=True)
+        msg = await interaction.followup.send(view=self.queued_view(file.filename, interaction.guild), wait=True)
         await self.enqueue(path, file.filename, interaction.user, msg.channel, status=msg, source="/sandbox")
 
     async def sandbox_button(self, interaction: discord.Interaction, sha: str) -> None:
@@ -184,12 +212,15 @@ class Scan(commands.Cog):
                 f"{e('queue')} Sandbox limit reached - try again in {wait // 60 + 1} min.", ephemeral=True)
             return
         name = self.original_name(sha)
-        await interaction.response.send_message(embed=embeds.sandbox_queued_embed(name,
-                                                                                  self.bot.sandbox.position() + 1))
+        await interaction.response.send_message(view=self.queued_view(name, interaction.guild))
         status = await interaction.original_response()
         await self.enqueue(path, name, interaction.user, status.channel, status=status, source="button")
 
     # ---------------------------------------------------------------------------------- sandbox
+    def queued_view(self, name: str, guild: discord.Guild | None) -> discord.ui.LayoutView:
+        return results.sandbox_status_layout(name, 0, 0.0, position=self.bot.sandbox.position() + 1,
+                                             seconds=self.bot.cfg.sandbox_seconds, lang=i18n.lang_of(self.bot, guild))
+
     async def enqueue(self, path: Path, display: str, user: discord.abc.User, channel, *, status=None,
                       reply_to: discord.Message | None = None, source: str = "", fresh: bool = False) -> Job:
         """Queues a sandbox run. The job only keeps ids, so it survives a restart and its message can still be
@@ -198,10 +229,13 @@ class Scan(commands.Cog):
         ctx = scan_ctx(user, channel, source)
         requester = {"user": ctx["user"], "userId": str(user.id), "guild": ctx["guild"], "guildId": str(ctx["guild_id"]),
                      "channel": ctx["channel"], "source": source}
-        return await self.bot.sandbox.submit(path, user.id, display, channel_id=channel.id,
+        icon = await asyncio.to_thread(cards.mod_icon, path)
+        job = await self.bot.sandbox.submit(path, user.id, display, channel_id=channel.id,
                                              status_id=status.id if status is not None else None,
                                              reply_to_id=reply_to.id if reply_to is not None else None,
                                              guild_id=guild.id if guild else None, requester=requester, fresh=fresh)
+        self.icons[job.id] = icon
+        return job
 
     async def _channel(self, job: Job):
         if job.channel_id is None:
@@ -219,42 +253,60 @@ class Scan(commands.Cog):
         ch = await self._channel(job)
         if ch is None:
             return
-        em = discord.Embed(colour=0x2B2D31, title=f"{e('sandbox')}  Sandbox running…",
-                           description=f"**{job.display}** is starting in the isolated instance.\n"
-                                       f"-# Joins a world, then {bot.cfg.sandbox_seconds}s in-game · no internet · decoy token")
+        guild = bot.get_guild(job.guild_id) if job.guild_id else None
+        view = results.sandbox_status_layout(job.display, 1, 0.05, seconds=bot.cfg.sandbox_seconds,
+                                             lang=i18n.lang_of(bot, guild))
+        self.live_state[job.id] = (1, 5)
         try:
             if job.status_id:
-                await ch.get_partial_message(job.status_id).edit(embed=em)
+                await ch.get_partial_message(job.status_id).edit(view=view, embed=None, content=None)
             elif job.reply_to_id:
-                msg = await ch.get_partial_message(job.reply_to_id).reply(embed=em, mention_author=False)
+                msg = await ch.get_partial_message(job.reply_to_id).reply(view=view, mention_author=False)
                 bot.sandbox.set_status_message(job.id, msg.id)
             else:
-                msg = await ch.send(embed=em)
+                msg = await ch.send(view=view)
                 bot.sandbox.set_status_message(job.id, msg.id)
-        except discord.HTTPException:
-            pass
+        except discord.HTTPException as ex:
+            log.debug("sandbox status message: %s", ex)
 
     async def job_done(self, job: Job, rep: SandboxReport | None, error: str | None) -> None:
         bot = self.bot
         ch = await self._channel(job)
-        em = embeds.scan_error_embed(job.display, f"Sandbox failed: {error}") if rep is None else embeds.sandbox_embed(rep, bot.user)
         guild = bot.get_guild(job.guild_id) if job.guild_id else None
-        em = i18n.localize(em, i18n.lang_of(bot, guild))
-        content = f"<@{job.user_id}>" if rep is not None and rep.verdict == "malicious" else None
+        lang = i18n.lang_of(bot, guild)
+        screen = self.screens.pop(job.id, None)
+        icon = self.icons.pop(job.id, None)
+        self.live_state.pop(job.id, None)
+        if rep is None:
+            view, atts = results.error_card(job.display, str(error), lang, "Sandbox failed"), []
+        else:
+            view, atts = await asyncio.to_thread(results.sandbox_layout, bot, rep, lang=lang, screen=screen,
+                                                 icon=icon, key=job.id)
         if ch is not None:
+            sent = None
             try:
                 if job.status_id:
-                    await ch.get_partial_message(job.status_id).edit(embed=em, content=content)
+                    sent = await ch.get_partial_message(job.status_id).edit(
+                        view=view, embed=None, content=None, attachments=results.as_files(atts))
                 else:
-                    await ch.send(embed=em, content=content)
+                    sent = await ch.send(view=view, files=results.as_files(atts))
             except discord.HTTPException:
                 try:
-                    await ch.send(embed=em, content=content)
-                except discord.HTTPException:
+                    sent = await ch.send(view=view, files=results.as_files(atts))
+                except discord.HTTPException as ex:
+                    log.warning("sandbox result not posted: %s", ex)
+            # V2 messages have no text content, so a malicious result pings in a short reply
+            if sent is not None and rep is not None and rep.verdict == "malicious":
+                try:
+                    await sent.reply(f"<@{job.user_id}> {e('danger')} " + i18n.tr("Malicious behaviour observed", lang),
+                                     mention_author=False)
+                except (discord.HTTPException, AttributeError):
                     pass
-        guild = bot.get_guild(job.guild_id) if job.guild_id else None
         if rep is not None:
             await bot.log_to(guild, "sandbox_log", embeds.sandbox_embed(rep, bot.user, full=True))
+            extras = bot.get_cog("Extras")
+            if extras is not None and guild is not None:
+                await extras.archive_sandbox(guild, rep, screen, icon)  # type: ignore[union-attr]
 
     # ------------------------------------------------------------------------------ auto-scan
     @commands.Cog.listener()
@@ -272,7 +324,7 @@ class Scan(commands.Cog):
                     result, path = await self.scan_attachment(att, scan_ctx(message.author, message.channel, "upload"))
             except Exception as ex:
                 if in_scan_channel:
-                    await message.reply(embed=embeds.scan_error_embed(att.filename, str(ex)), mention_author=False)
+                    await message.reply(view=self.error_view(att.filename, str(ex), message.guild), mention_author=False)
                 continue
             danger = self.dangerous(result)
             if danger and not removed:
@@ -288,18 +340,65 @@ class Scan(commands.Cog):
             if not in_scan_channel and not danger:
                 continue  # elsewhere only intervene if needed
             auto = self.wants_sandbox(result)
-            note = f"{e('queue')} Queued automatically - the report follows below." if auto else ""
-            em = i18n.localize(embeds.scan_embed(result, message.author, self.bot.user, note),
-                               i18n.lang_of(self.bot, message.guild))
-            view = scan_view(result.sha256, self.bot.sandbox.enabled and not auto,
-                             community=self.bot.community_link(message.guild))
+            note = "Queued automatically - the report follows below." if auto else ""
+            notice = embeds.removed_notice(result, message.author) if removed else ""
+            view, atts = await self.result_view(result, message.author, path, message.guild, note=note, notice=notice,
+                                                sandbox_button=not auto)
             if removed:
-                out = await message.channel.send(embeds=[embeds.removed_embed(result, message.author), em], view=view)
+                out = await message.channel.send(view=view, files=results.as_files(atts),
+                                                 allowed_mentions=discord.AllowedMentions.none())
             else:
-                out = await message.reply(embed=em, view=view, mention_author=False)
+                out = await message.reply(view=view, files=results.as_files(atts), mention_author=False)
+            await self.archive(message.guild, result, path, message.author)
             if auto:
                 await self.enqueue(path, result.name or att.filename, message.author, message.channel, reply_to=out,
                                    source="upload (auto)")
+
+    # ------------------------------------------------------------------------------ live progress
+    @tasks.loop(seconds=12)
+    async def live_loop(self) -> None:
+        """Moves the progress bar of every running sandbox job and keeps the last picture of its game screen."""
+        jobs = [j for j in self.bot.sandbox.running.values() if j.status_id and j.channel_id]
+        if not jobs:
+            return
+        try:
+            live = await self.bot.sandbox.live()
+        except Exception as ex:
+            log.debug("live view: %s", ex)
+            return
+        by_job = {str((r.get("requester") or {}).get("jobId", "")): r for r in live.get("runs", [])}
+        for job in jobs:
+            run = by_job.get(job.id)
+            if run is None:
+                continue
+            stage, progress, detail = results.stage_of(run)
+            stage = max(stage, 1)  # the bot already marked it as started
+            pct = int(progress * 100) // 5 * 5
+            if stage == 2 and self.live_loop.current_loop % 2 == 0:
+                try:
+                    shot = await self.bot.sandbox.screen(run["id"])
+                    if shot and len(shot) < 6 * 1024 * 1024:
+                        self.screens[job.id] = shot
+                except Exception:
+                    pass
+            if self.live_state.get(job.id) == (stage, pct):
+                continue
+            self.live_state[job.id] = (stage, pct)
+            ch = await self._channel(job)
+            if ch is None:
+                continue
+            guild = self.bot.get_guild(job.guild_id) if job.guild_id else None
+            view = results.sandbox_status_layout(job.display, stage, progress, detail,
+                                                 seconds=run.get("seconds") or self.bot.cfg.sandbox_seconds,
+                                                 lang=i18n.lang_of(self.bot, guild))
+            try:
+                await ch.get_partial_message(job.status_id).edit(view=view)
+            except discord.HTTPException as ex:
+                log.debug("live edit: %s", ex)
+
+    @live_loop.before_loop
+    async def _wait_live(self) -> None:
+        await self.bot.wait_until_ready()
 
     # -------------------------------------------------------------------------------- cleanup
     @tasks.loop(minutes=20)

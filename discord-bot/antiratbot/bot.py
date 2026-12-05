@@ -12,18 +12,20 @@ from discord.ext import commands
 from . import __version__, theme
 from .antirat import AntiRatScanner
 from .config import Config
+from .results import DetailsButton, DetailsStore
 from .sandbox import SandboxManager
 from .scanlog import ScanLog
 from .storage import Storage
 from .views import (ChecklistButton, CloseTicketButton, HelpTicketView, ReportButton, ReviewButton,
                     ReviewRequestButton, RolesView, SandboxButton, VerifyView)
 from .virustotal import VirusTotal
+from .panels import PANEL_ITEMS
 
 log = logging.getLogger("antirat.bot")
 
 EMOJI_DIR = Path(__file__).resolve().parent.parent / "assets" / "emojis"
 COGS = ("setup", "scan", "links", "lookup", "report", "verify", "info", "guard", "community", "updates", "status",
-        "admin")
+        "admin", "extras")
 
 
 class AntiRatBot(commands.Bot):
@@ -43,6 +45,7 @@ class AntiRatBot(commands.Bot):
         self.virustotal = VirusTotal(cfg.virustotal_key)
         self.uploads = cfg.data_dir / "uploads"
         self.uploads.mkdir(parents=True, exist_ok=True)
+        self.details = DetailsStore(cfg.data_dir / "details")
         self.http_session: aiohttp.ClientSession | None = None
         self.started = time.time()
 
@@ -58,7 +61,7 @@ class AntiRatBot(commands.Bot):
         self.add_view(RolesView())
         self.add_view(HelpTicketView())
         self.add_dynamic_items(SandboxButton, ReportButton, ReviewButton, ReviewRequestButton, ChecklistButton,
-                               CloseTicketButton)
+                               CloseTicketButton, DetailsButton, *PANEL_ITEMS)
         try:
             await self.scanner.ensure_java(self.http_session)
         except Exception as e:

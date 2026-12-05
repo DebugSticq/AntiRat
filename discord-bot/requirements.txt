@@ -1,2 +1,3 @@
 discord.py==2.7.1
 cryptography>=43
+Pillow>=10.1

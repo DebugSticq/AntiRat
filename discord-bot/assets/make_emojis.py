@@ -248,6 +248,61 @@ save("ar_invite", render([
     (mask(lambda d: d.line([(4, 9), (13.5, 17), (23, 9)], fill=1, width=2)), GREY),
     (mask(lambda d: (d.rectangle([23, 15, 26, 28], fill=1), d.rectangle([18, 20, 31, 23], fill=1))), GREEN)]))
 
+# bait: fish hook with a red lure (decoys)
+save("ar_bait", render([
+    (mask(lambda d: (d.line([(19, 3), (19, 21)], fill=1, width=3), d.arc([8, 13, 21, 28], 0, 180, fill=1, width=3),
+                     d.line([(8, 21), (8, 16)], fill=1, width=3), d.polygon([(6, 17), (11, 17), (8, 12)], fill=1))), GREY),
+    (mask(lambda d: d.ellipse([21, 3, 28, 10], fill=1)), RED)]))
+# game: a grass block
+save("ar_game", render([
+    (mask(lambda d: d.rectangle([5, 12, 26, 27], fill=1)), BROWN),
+    (mask(lambda d: (d.rectangle([5, 5, 26, 12], fill=1), d.rectangle([7, 13, 9, 15], fill=1),
+                     d.rectangle([15, 13, 16, 16], fill=1), d.rectangle([22, 13, 24, 14], fill=1))), GREEN)]))
+# info: blue circle with an i
+save("ar_info", render([
+    (mask(lambda d: d.ellipse([4, 4, 27, 27], fill=1)), BLUE),
+    (mask(lambda d: (d.rectangle([14, 8, 17, 11], fill=1), d.rectangle([14, 14, 17, 23], fill=1))), WHITE)]))
+# chart: three bars (weekly digest)
+save("ar_chart", render([
+    (mask(lambda d: d.rectangle([4, 25, 27, 27], fill=1)), GREY),
+    (mask(lambda d: d.rectangle([6, 15, 10, 24], fill=1)), GREEN),
+    (mask(lambda d: d.rectangle([13, 8, 17, 24], fill=1)), YELLOW),
+    (mask(lambda d: d.rectangle([20, 18, 24, 24], fill=1)), RED)]))
+# folder (scan archive)
+save("ar_folder", render([
+    (mask(lambda d: (d.rectangle([3, 7, 13, 11], fill=1), d.rectangle([3, 10, 28, 26], fill=1))), YELLOW),
+    (mask(lambda d: d.rectangle([3, 14, 28, 26], fill=1)), ORANGE)]))
+
+
+# risk / progress bar segments: ar_bar_<l|m|r>_<g|y|r|b|e>. Drawn edge to edge so a row of them reads as one bar.
+def bar_tile(part, col):
+    img = Image.new("RGBA", (N, N), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    top, bot = 10, 21
+    x0 = 3 if part == "l" else 0
+    x1 = 28 if part == "r" else N - 1
+    out = (18, 20, 26, 255)
+    d.rectangle([x0, top, x1, bot], fill=out)                    # outline
+    ix0 = x0 + 1 if part == "l" else x0
+    ix1 = x1 - 1 if part == "r" else x1
+    d.rectangle([ix0, top + 1, ix1, bot - 1], fill=col + (255,))
+    d.line([(ix0, top + 1), (ix1, top + 1)], fill=shade(col, 1.3))   # highlight
+    d.line([(ix0, top + 2), (ix1, top + 2)], fill=shade(col, 1.12))
+    d.line([(ix0, bot - 1), (ix1, bot - 1)], fill=shade(col, 0.68))  # shadow
+    if part == "l":  # pixel-rounded left end
+        for y in (top, bot):
+            img.putpixel((x0, y), (0, 0, 0, 0))
+    if part == "r":
+        for y in (top, bot):
+            img.putpixel((x1, y), (0, 0, 0, 0))
+    return img
+
+
+EMPTY = (44, 47, 56)
+for part in "lmr":
+    for key, col in (("g", GREEN), ("y", YELLOW), ("r", RED), ("b", BLUE), ("e", EMPTY)):
+        save(f"ar_bar_{part}_{key}", bar_tile(part, col))
+
 # logo: the mod icon itself
 Image.open(ICON).convert("RGBA").resize((128, 128), Image.NEAREST).save(OUT / "ar_logo.png", optimize=True)
 

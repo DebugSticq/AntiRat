@@ -6,6 +6,7 @@ Findings that the scanner/sandbox generate (single detections) stay English - th
 """
 from __future__ import annotations
 
+import re
 from typing import TYPE_CHECKING
 
 import discord
@@ -96,7 +97,67 @@ DE: dict[str, str] = {
     "Sandbox failed": "Sandbox fehlgeschlagen",
     "Sandbox run cancelled": "Sandbox-Lauf abgebrochen",
 }
-_ORDERED = sorted(DE.items(), key=lambda kv: -len(kv[0]))
+DE.update({
+    # sentences (substring replacement is safe for these)
+    "Queued automatically - the report follows below.": "Automatisch eingereiht - der Bericht folgt unten.",
+    "The full report is no longer stored - scan the file again for a fresh one.":
+        "Der volle Bericht ist nicht mehr gespeichert - scanne die Datei erneut.",
+    "That message has no .jar file or download link to check.": "Diese Nachricht hat keine .jar-Datei und keinen Download-Link.",
+    "Protection against rat mods that steal Minecraft and Discord accounts.":
+        "Schutz vor Rat-Mods, die Minecraft- und Discord-Accounts stehlen.",
+    "drop a .jar here, post a download link, or press the button.":
+        "lege eine .jar hier ab, poste einen Download-Link oder drück den Button.",
+    "found a malicious mod? Tell us, we put it on the blocklist.":
+        "schädliche Mod gefunden? Sag uns Bescheid, wir setzen sie auf die Blockliste.",
+    "what to do right now, step by step.": "was du jetzt sofort tun solltest, Schritt für Schritt.",
+    "suspicious mods are started in an isolated, offline game with fake accounts.":
+        "verdächtige Mods werden in einem isolierten Offline-Spiel mit Fake-Accounts gestartet.",
+    "Only you will see the result.": "Nur du siehst das Ergebnis.",
+    "Please choose a `.jar` file.": "Bitte wähle eine `.jar`-Datei.",
+    "Isolated · no internet · decoy accounts": "Isoliert · kein Internet · Köder-Accounts",
+    "joins a world, then": "betritt eine Welt, dann",
+    "more under Details": "weitere unter Details",
+    "Not on the blocklist": "Nicht auf der Blockliste",
+    "Game screen in the sandbox": "Spielbildschirm in der Sandbox",
+    "Upload a smaller file, or post a download link instead (`/scan-url`).":
+        "Lade eine kleinere Datei hoch oder poste stattdessen einen Download-Link (`/scan-url`).",
+    "Upload the file again - uploads are kept for 2 hours.": "Lade die Datei erneut hoch - Uploads werden 2 Stunden aufbewahrt.",
+    "The scanner is starting or updating. Try again in a minute.": "Der Scanner startet oder aktualisiert sich. Versuch es in einer Minute nochmal.",
+    "It took too long. Try again; big or heavily obfuscated mods can take longer.":
+        "Das hat zu lange gedauert. Versuch es nochmal; große oder stark verschleierte Mods brauchen länger.",
+    "The link did not lead to a file. Copy the direct download link (right-click the download button).":
+        "Der Link führte zu keiner Datei. Kopiere den direkten Download-Link (Rechtsklick auf den Download-Button).",
+    "This is not a valid .jar - the file is damaged or not a mod.": "Das ist keine gültige .jar - die Datei ist kaputt oder keine Mod.",
+    "The sandbox is offline right now. The team gets an alarm; please try again later.":
+        "Die Sandbox ist gerade offline. Das Team wird alarmiert; versuch es später nochmal.",
+    "Try again. If it keeps happening, tell the server staff (or use /report).":
+        "Versuch es nochmal. Wenn es weiter passiert, sag dem Server-Team Bescheid (oder nutze /report).",
+})
+
+# Short labels: only replaced when the whole string matches (word() / results._t), never inside other text.
+EXACT: dict[str, str] = {
+    "Check a mod": "Mod prüfen", "How does it work?": "Wie funktioniert das?", "Report a rat": "Rat melden",
+    "I got ratted": "Ich wurde geratted", "Mod file (.jar)": "Mod-Datei (.jar)", "Sandbox": "Sandbox",
+    "Details": "Details", "Run in sandbox": "In der Sandbox starten", "Report": "Melden",
+    "Public result page": "Öffentliche Ergebnisseite", "Source": "Quelle", "pts": "Pkt.", "threshold": "Schwelle",
+    "Low risk": "Geringes Risiko", "Reviewed": "Geprüft", "Clean": "Sauber", "Suspicious": "Verdächtig",
+    "Known rat": "Bekannter Rat", "Malicious": "Schädlich", "Nothing found": "Nichts gefunden",
+    "Inconclusive": "Kein Ergebnis", "Queued": "Warteschlange", "Starting the game": "Spiel startet",
+    "In the world": "In der Welt", "Analysing": "Auswertung", "position": "Position", "in-game": "im Spiel",
+    "did not start": "nicht gestartet", "token stolen": "Token gestohlen", "token read": "Token gelesen",
+    "official file": "Originaldatei", "data sent": "gesendet", "hosts": "Hosts", "files read": "Dateien",
+    "programs": "Programme", "on Modrinth": "auf Modrinth", "not on Modrinth": "nicht auf Modrinth",
+    "blocklisted": "Blockliste", "Findings": "Funde", "Listed": "Gelistet", "Scan failed": "Scan fehlgeschlagen",
+    "Sandbox failed": "Sandbox fehlgeschlagen", "checked for": "geprüft für",
+}
+_RX = re.compile("|".join(re.escape(k) for k in sorted(DE, key=len, reverse=True)))
+
+
+def word(text: str, lang: str) -> str:
+    """Exact-match translation of a short label (falls back to tr())."""
+    if lang == "de" and text in EXACT:
+        return EXACT[text]
+    return tr(text, lang) or ""
 
 
 def lang_of(bot: "AntiRatBot", guild: discord.abc.Snowflake | None) -> str:
@@ -108,10 +169,8 @@ def lang_of(bot: "AntiRatBot", guild: discord.abc.Snowflake | None) -> str:
 def tr(text: str | None, lang: str) -> str | None:
     if not text or lang != "de":
         return text
-    for en, de in _ORDERED:
-        if en in text:
-            text = text.replace(en, de)
-    return text
+    # one pass, longest phrase first - replaced text is never translated a second time
+    return _RX.sub(lambda m: DE[m.group(0)], text)
 
 
 def localize(em: discord.Embed, lang: str) -> discord.Embed:
