@@ -48,6 +48,9 @@ GEO = {"country": "Germany", "countryCode": "DE", "region": "BY", "regionName": 
        "org": "Deutsche Telekom AG", "as": "AS3320 Deutsche Telekom AG"}
 
 
+CLOCK_DAYS = int(os.environ.get("SB_CLOCK_DAYS", "0") or 0)  # second-run variant: the "internet" is N days ahead too
+
+
 def skew_seconds() -> float:
     """Time the observer skipped in the mod (capped sleeps). Server clocks jump by the same amount, so a rat that
     compares the Date header before and after a long wait sees the wait as real."""
@@ -60,7 +63,7 @@ def skew_seconds() -> float:
 
 def http_date() -> str:
     from email.utils import formatdate
-    return formatdate(time.time() + skew_seconds(), usegmt=True)
+    return formatdate(time.time() + skew_seconds() + CLOCK_DAYS * 86400, usegmt=True)
 
 _log_file = None
 _log_bytes = 0

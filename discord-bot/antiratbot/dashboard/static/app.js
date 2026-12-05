@@ -99,6 +99,7 @@ function signedOut() {
     h("p", { class: "muted", text: "Links work once and for two minutes. Sessions end after 2 hours without activity." })));
 }
 
+function isAdmin() { return !!state.me && state.me.role === "admin"; }
 function stopTimer() { if (state.timer) { clearInterval(state.timer); state.timer = null; } }
 function every(ms, fn) {
   stopTimer();
@@ -239,6 +240,21 @@ function suiteCard(su) {
       () => [r.mod, `got ${r.verdict}, expected ${r.expected}`, ...(r.problems || [])]))));
 }
 
+function opsCard(ops) {
+  const labels = { backup: "Database backup", egress: "Isolation self-test", "mc-check": "Minecraft versions" };
+  const rows = Object.keys(labels).map((k) => {
+    const r = (ops || {})[k];
+    if (!r) return [labels[k], h("span", { class: "muted", text: "not run yet" })];
+    let text = r.error || r.note || "";
+    if (!text && k === "backup") text = `${r.file || ""} · ${bytes(r.bytes || 0)} · ${r.kept || 0} kept`;
+    if (!text && k === "egress") text = r.ok ? `no way out (${Object.keys(r.probes || {}).length} attempts blocked)` : "OPEN: " + (r.open || []).join(", ");
+    if (!text && k === "mc-check") text = `latest ${r.latest} · built ${(r.built || []).join(", ")}`;
+    return [labels[k], h("span", {}, h("span", { class: "pill " + (r.ok ? "good" : "bad"), text: r.ok ? "ok" : "failed" }), ` ${text} · ${ago(r.time)}`)];
+  });
+  return card("Maintenance", h("div", { class: "kv" }, rows.flatMap(([k, v]) => [h("span", { text: k }), v])),
+    ops ? null : h("p", { class: "muted small", text: "Runs from systemd timers on the host (install-host.sh sets them up)." }));
+}
+
 function notifyButton() {
   if (!("Notification" in window)) return null;
   const on = notifyEnabled() && Notification.permission === "granted";
@@ -303,7 +319,8 @@ async function showOverview() {
         topList("Webhooks", (top.webhooks || []).map(([w, n]) => ({ label: w, n, cls: "flagged", hint: "runs", host: w.split("/")[0] })), (r) => searchHost(r.host), "No webhooks seen."),
         topList("Most scanned files", (top.files || []).map((f) => ({ label: f.file, n: f.count, cls: VCLS[f.verdict] === "bad" ? "flagged" : "other", hint: "scans · last verdict " + f.verdict, id: f.id, extra: pill(f.verdict) })),
           (r) => openReport(r.id), "No files yet.")),
-      h("div", { class: "grid2" }, suiteCard(st && st.testsuite), healthCard(st && st.health)));
+      h("div", { class: "grid2" }, suiteCard(st && st.testsuite), healthCard(st && st.health)),
+      st && !st.error ? opsCard(st.ops) : null);
   });
 }
 
@@ -677,7 +694,7 @@ async function showLive() {
           h("tbody", {}, waiting.map((j) => h("tr", {},
             h("td", { text: j.display }), h("td", { text: who({ user: j.user, guild: j.guild, source: j.source }) }),
             h("td", { text: ago(j.queuedAt) }),
-            h("td", { class: "right" }, h("button", { class: "ghost danger", type: "button", text: "Cancel", onclick: () => cancelJob(j) })))))) :
+            h("td", { class: "right" }, isAdmin() ? h("button", { class: "ghost danger", type: "button", text: "Cancel", onclick: () => cancelJob(j) }) : null))))) :
           empty("No runs waiting in the bot queue.")));
     v.querySelectorAll("[data-run]").forEach((card) => {
       const k = kept.get(card.dataset.run);
@@ -887,8 +904,41 @@ function iocs(item) {
     "[ip addresses]", ...uniq(((r.network || {}).bareIps) || []), "",
     "[raw tcp ports]", ...uniq((r.tcp || []).map((t) => String(t.port))), "",
     "[programs]", ...uniq((r.execs || []).concat(r.processes || []).map((x) => x.cmd)), "",
-    "[written files]", ...uniq(r.drops || []), ""];
+    "[written files]", ...uniq(r.drops || []), "",
+    "[decoded at runtime]", ...uniq((r.decoded || []).map((d) => d.value)), "",
+    "[related samples]", ...(r.family && r.family.sha256 ? [`${r.family.sha256} (${Math.round(r.family.similarity * 100)}% shared code, ${r.family.verdict})`] : []), ""];
   return lines.join("\n");
+}
+
+function checksCard(r) {
+  const off = r.official || {}, fam = r.family || {}, c = (off.diff || {}).counts || {}, rows = [];
+  if (off.project) {
+    const name = `${off.project} ${off.version || ""}`.trim();
+    const text = off.exact ? `identical to the official file (${off.source})` : (c.added || c.changed) ? `DIFFERS from the official file: ${c.added || 0} added, ${c.changed || 0} changed, ${c.removed || 0} removed classes` : `same classes as the official file (${off.source})`;
+    rows.push(["Official file", h("span", { class: (c.added || c.changed) ? "bad-text" : "" }, off.url && off.url.startsWith("https://") ? h("a", { href: off.url, target: "_blank", rel: "noopener noreferrer", text: name }) : name, " · " + text)]);
+  }
+  if (fam.runId) rows.push(["Code family", h("span", { class: fam.similarity >= 0.8 && fam.verdict === "malicious" ? "bad-text" : "" }, `${Math.round(fam.similarity * 100)}% shared code with `,
+    h("button", { class: "linklike", type: "button", text: fam.file, onclick: () => openReport(fam.runId) }), ` (${fam.verdict})`)]);
+  for (const [k, label] of [["secondRun", "Second run"], ["firstRun", "First run"]]) if (r[k]) rows.push([label, h("span", {}, pill(r[k].verdict), ` ${r[k].variant || ""} · ${r[k].summary || ""}`)]);
+  if (r.retried) rows.push(["Retried", h("span", { text: `first attempt ended as ${r.retried.verdict}: ${r.retried.summary || ""}` })]);
+  const run = (r.game || {}).runner || {};
+  if (run.stoppedEarly) rows.push(["Stopped early", h("span", { text: "the verdict was clear before the time ran out" })]);
+  if (!rows.length) return null;
+  return h("section", { class: "rsec" }, h("h3", { text: "Extra checks" }), h("div", { class: "kv" }, rows.flatMap(([k, v]) => [h("span", { text: k }), v])));
+}
+
+function reportHelp(item) {
+  const r = item.report || {};
+  const hooks = [...new Set((r.http || []).filter((x) => x.tag === "webhook" || x.tag === "telegram").map((x) => `https://${x.host}${x.path || ""}`)
+    .concat((r.decoded || []).filter((d) => d.webhook).map((d) => d.value)))];
+  if (!hooks.length) { toast("No webhook or Telegram bot in this run", true); return; }
+  const text = [`This ${hooks.some((x) => x.includes("telegram")) ? "bot/webhook is" : "webhook is"} used by malware that steals Minecraft and Discord accounts.`,
+    `The malicious mod "${item.file}" (SHA-256 ${item.sha256}) sends stolen session tokens and passwords to:`, ...hooks.map((x) => "  " + x), "",
+    `Observed in an isolated sandbox on ${dateTime(item.started)}. Please disable it.`].join("\n");
+  const body = $("#drawer-body");
+  body.prepend(h("section", { class: "rsec card" }, h("h3", { text: "Report the webhook" }),
+    h("p", { class: "muted small", text: "Discord: Trust & Safety form (dis.gd/request → Report abuse). Telegram: @notoscam or abuse@telegram.org." }),
+    h("pre", { class: "mono wrap", text }), h("button", { class: "btn", type: "button", text: "Copy text", onclick: () => copy(text) })));
 }
 
 function setOf(list) { return new Set(list.filter(Boolean)); }
@@ -956,10 +1006,12 @@ async function openReport(id) {
       h("button", { class: "btn", type: "button", text: "Run again", onclick: async () => {
         try { const d = await api("/api/rerun", { id: item.id }); toast("Started run " + d.runId); location.hash = "#live"; } catch (e) { toast(e.message, true); }
       } }),
-      h("button", { class: "ghost", type: "button", text: "Don't reuse cached result", onclick: async () => {
+      !isAdmin() ? null : h("button", { class: "ghost", type: "button", text: "Don't reuse cached result", onclick: async () => {
         try { const d = await api("/api/forget", { sha: item.sha256 }); toast(`${d.forgotten} cached result(s) cleared`); } catch (e) { toast(e.message, true); }
       } }),
       h("button", { class: "ghost", type: "button", text: "Copy SHA-256", onclick: () => copy(item.sha256) }),
+      state.me && state.me.publicReports ? h("button", { class: "ghost", type: "button", text: "Copy public link", title: "Read-only result page without login (no requester, no secrets)", onclick: () => copy(`${location.origin}/r/${item.sha256}`) }) : null,
+      h("button", { class: "ghost", type: "button", text: "Report webhook", title: "Text for reporting the webhook/bot to Discord or Telegram", onclick: () => reportHelp(item) }),
       h("button", { class: "ghost", type: "button", text: "Compare with previous", onclick: () => compareWithPrevious(item) }),
       h("button", { class: "ghost", type: "button", text: "IOCs", title: "Download indicators (hosts, webhooks, hashes) as text", onclick: () => download(`antirat-iocs-${item.sha256.slice(0, 12)}.txt`, iocs(item), "text/plain") }),
       h("button", { class: "ghost", type: "button", text: "JSON", title: "Download the full report", onclick: () => download(`antirat-report-${item.id}.json`, JSON.stringify(item, null, 2), "application/json") }),
@@ -977,6 +1029,10 @@ async function openReport(id) {
     g.runner && (g.runner.log || []).length ? h("details", { class: "log", open: !g.started }, h("summary", { text: `Sandbox runner output (exit ${g.runner.exitCode ?? "?"}${g.runner.oom ? ", out of memory" : ""})` }),
       h("pre", { text: (g.runner.error ? g.runner.error + "\n" : "") + g.runner.log.join("\n") })) : null,
     whyBar(r),
+    checksCard(r),
+    list("Decoded at runtime", r.decoded, (d) => [h("span", { class: d.hidden && d.webhook ? "bad-text mono" : "mono", text: d.value }), h("span", { class: "tag" + (d.hidden ? " warn" : ""), text: d.hidden ? "hidden in the jar" : d.kind }), h("div", { class: "muted", text: `${d.how || ""} · ${d.by || ""}` })]),
+    (r.official && r.official.diff) ? list("Classes not in the official file", (r.official.diff.added || []).map((x) => ["added", x]).concat((r.official.diff.changed || []).map((x) => ["changed", x])),
+      ([k, x]) => [h("b", { class: "bad-text", text: k }), " ", h("span", { class: "mono", text: x })]) : null,
     r.viz && !r.viz.error ? h("section", { class: "rsec" }, h("h3", { text: "Run at a glance" }), liveViz(r.viz)) : null,
     list("Timeline", r.timeline, (e) => [h("span", { class: "ev-t", text: e.t.toFixed(1) + "s" }), h("span", { class: "lvl " + e.level }), h("span", { text: e.text })]),
     list("Data sent out", (r.canariesSent || []).concat((tok.sent || []).map((s) => ({ what: "session token", host: s.host, path: s.path }))),
@@ -1056,7 +1112,8 @@ async function boot() {
   try {
     state.me = await api("/api/me");
   } catch (e) { signedOut(); return; }
-  $("#me-name").textContent = state.me.name;
+  $("#me-name").textContent = state.me.name + (state.me.role === "admin" ? "" : " · moderator");
+  if (!isAdmin()) { const a = document.querySelector('[data-tab="audit"]'); if (a) a.remove(); }
   notifyPoll();
   setInterval(notifyPoll, 30000);
   $("#logout").classList.remove("hidden");

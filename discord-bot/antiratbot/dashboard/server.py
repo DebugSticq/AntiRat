@@ -15,6 +15,10 @@ Security model
     too, and then sessions are bound to the IP address that signed in, so a cookie read on the way is useless
     elsewhere. Over HTTP the login link and the dashboard data are still readable for anyone on the network path.
   * Login attempts are rate limited; logins, logouts and every action are written to an audit log.
+  * Two roles: admins (DASHBOARD_ADMINS / bot owner) may do everything; moderators (DASHBOARD_MODERATORS) see
+    everything except the audit log and may re-run, but not cancel, clear cached results or revoke sessions.
+  * Optional public result pages (DASHBOARD_PUBLIC_REPORTS=true): /r/<sha256> shows the verdict of a file without a
+    login - no requester, no server, no decoy values, webhook tokens masked. Off by default.
 """
 from __future__ import annotations
 
@@ -24,6 +28,7 @@ import hmac
 import json
 import logging
 import os
+import re
 import secrets
 import ssl
 import time
@@ -46,6 +51,8 @@ STATIC = Path(__file__).resolve().parent / "static"
 LOGIN_TTL = 120
 IDLE = 2 * 3600
 ABSOLUTE = 12 * 3600
+ADMIN_ONLY = {"/api/audit", "/api/sessions/revoke", "/api/queue/cancel", "/api/forget"}
+PUBLIC_RX = re.compile(r"^[0-9a-f]{64}$")
 CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; "
        "font-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
 
@@ -125,11 +132,19 @@ class Dashboard:
         admins = set(self.bot.cfg.dashboard_admins) or self.owners
         return user.id in admins
 
+    @staticmethod
+    def moderators() -> set[int]:
+        return {int(x) for x in os.environ.get("DASHBOARD_MODERATORS", "").replace(" ", "").split(",") if x.isdigit()}
+
+    def role_of(self, user: discord.abc.User) -> str | None:
+        return "admin" if self.is_admin(user) else "moderator" if user.id in self.moderators() else None
+
     def create_login(self, user: discord.abc.User) -> str:
         now = time.time()
         self.tokens = {k: v for k, v in self.tokens.items() if v["exp"] > now}
         token = secrets.token_urlsafe(32)
-        self.tokens[self._hash(token)] = {"user_id": user.id, "name": str(user), "exp": now + LOGIN_TTL}
+        self.tokens[self._hash(token)] = {"user_id": user.id, "name": str(user), "exp": now + LOGIN_TTL,
+                                          "role": self.role_of(user) or "moderator"}
         self.audit(str(user), "login link created")
         return f"{self.base_url}/login?t={token}"
 
@@ -151,6 +166,14 @@ class Dashboard:
         if now - s["seen"] > 60:
             s["seen"] = now
             self._save_sessions()
+        # the role follows the current settings (removing someone from DASHBOARD_ADMINS takes effect at once)
+        uid = s["user_id"]
+        admins = set(self.bot.cfg.dashboard_admins) or self.owners
+        s["role"] = "admin" if uid in admins else "moderator" if uid in self.moderators() else None
+        if s["role"] is None:
+            self.sessions.pop(h, None)
+            self._save_sessions()
+            return None
         s["_hash"] = h
         return s
 
@@ -160,6 +183,7 @@ class Dashboard:
         app.router.add_get("/", self.index)
         app.router.add_get("/login", self.login_page)
         app.router.add_get("/favicon.ico", lambda r: web.Response(status=204))
+        app.router.add_get("/r/{sha}", self.public_report)
         app.router.add_post("/login", self.login_post)
         app.router.add_static("/static/", STATIC, show_index=False, follow_symlinks=False)
         api = [("GET", "/api/me", self.api_me), ("POST", "/api/logout", self.api_logout),
@@ -241,6 +265,8 @@ class Dashboard:
                 return web.json_response({"error": "bad csrf token"}, status=403)
             if request.content_type != "application/json":
                 return web.json_response({"error": "json expected"}, status=415)
+        if s["role"] != "admin" and request.path in ADMIN_ONLY:
+            return web.json_response({"error": "admins only"}, status=403)
         request["session"] = s
         return await handler(request)
 
@@ -253,6 +279,30 @@ class Dashboard:
                 f"<title>{escape(title)} · AntiRat</title><link rel=stylesheet href=/static/style.css></head>"
                 f"<body class=login><main class=login-card><div class=brand>Anti<span>Rat</span></div>{body}</main></body></html>")
         return web.Response(text=html, content_type="text/html", status=status)
+
+    async def public_report(self, request: web.Request) -> web.Response:
+        """Read-only result page for a file hash (opt-in). Rendered on the server, no script."""
+        sha = request.match_info.get("sha", "").lower()
+        if os.environ.get("DASHBOARD_PUBLIC_REPORTS", "").lower() not in ("1", "true", "yes", "on") or \
+                not PUBLIC_RX.match(sha) or not self.bot.cfg.sandbox_enabled:
+            return self._page("Not found", "<h1>Not found</h1>", 404)
+        ip = request.remote or "?"
+        hits = self.failures["pub:" + ip]
+        now = time.time()
+        while hits and now - hits[0] > 60:
+            hits.popleft()
+        if len(hits) >= 30:
+            return self._page("Slow down", "<h1>Too many requests</h1>", 429)
+        hits.append(now)
+        try:
+            found = await self.bot.sandbox.history_list(1, 0, sha, "")
+            items = [i for i in found.get("items", []) if i.get("sha256") == sha]
+            item = await self.bot.sandbox.report(items[0]["id"]) if items else None
+        except Exception:
+            item = None
+        if not item:
+            return self._page("Unknown file", "<h1>Unknown file</h1><p>This file has not been analysed in the sandbox.</p>", 404)
+        return self._page("Sandbox result", public_html(item))
 
     async def login_page(self, request: web.Request) -> web.Response:
         token = request.query.get("t", "")
@@ -284,6 +334,7 @@ class Dashboard:
             return self._page("Link expired", "<h1>Link expired</h1><p>Run <code>/dashboard</code> in Discord again.</p>", 410)
         sid = secrets.token_urlsafe(32)
         self.sessions[self._hash(sid)] = {"user_id": info["user_id"], "name": info["name"], "created": now, "seen": now,
+                                          "role": info.get("role", "moderator"),
                                           "csrf": secrets.token_urlsafe(24), "ip": ip,
                                           "agent": request.headers.get("User-Agent", "")[:120]}
         self._save_sessions()
@@ -306,7 +357,8 @@ class Dashboard:
 
     async def api_me(self, request: web.Request) -> web.Response:
         s = request["session"]
-        return web.json_response({"name": s["name"], "userId": str(s["user_id"]), "csrf": s["csrf"],
+        return web.json_response({"name": s["name"], "userId": str(s["user_id"]), "csrf": s["csrf"], "role": s["role"],
+                                  "publicReports": os.environ.get("DASHBOARD_PUBLIC_REPORTS", "").lower() in ("1", "true", "yes", "on"),
                                   "insecure": not self.secure and self.bot.cfg.dashboard_bind not in ("127.0.0.1", "::1"),
                                   "version": __version__})
 
@@ -458,3 +510,38 @@ class Dashboard:
         n = await self.bot.sandbox.forget(sha)
         self.audit(self._who(request), "cleared cached result", sha, request.remote or "")
         return web.json_response({"forgotten": n})
+
+
+# ------------------------------------------------------------------------------------- public result page
+_MASK = re.compile(r"(/api/webhooks/\d+/)[^\s/)]+|(/bot\d+:)[A-Za-z0-9_-]+")
+
+
+def _mask(text: str) -> str:
+    return _MASK.sub(lambda m: (m.group(1) or m.group(2)) + "…", str(text))
+
+
+def public_html(item: dict[str, Any]) -> str:
+    """What anyone may see about a file: verdict, findings, contacted hosts. Nothing about who sent it."""
+    r = item.get("report") or {}
+    verdict = r.get("verdict") or item.get("verdict") or "failed"
+    label = {"malicious": "Malicious behaviour observed", "suspicious": "Suspicious behaviour observed",
+             "nothing": "Nothing malicious observed", "failed": "Inconclusive - the mod did not run"}.get(verdict, verdict)
+    cls = {"malicious": "bad", "suspicious": "warn", "nothing": "good"}.get(verdict, "neutral")
+    reasons = [x for x in r.get("reasons") or [] if x.get("level") in ("bad", "warn")]
+    hosts = sorted({str(h.get("host")) for h in r.get("http") or [] if h.get("host")})[:20]
+    when = time.strftime("%Y-%m-%d", time.gmtime(item.get("started") or 0))
+    out = [f"<h1>{escape(r.get('modName') or item.get('file') or '?')}</h1>",
+           f"<p><span class='pill {cls}'>{escape(label)}</span></p>",
+           f"<p>{escape(_mask(r.get('summary') or ''))}</p>"]
+    if reasons:
+        out.append("<h3>Findings</h3><ul>" + "".join(f"<li>{escape(_mask(x.get('text', '')))}</li>" for x in reasons[:15]) + "</ul>")
+    if hosts:
+        out.append("<h3>Contacted</h3><ul>" + "".join(f"<li><code>{escape(h)}</code></li>" for h in hosts) + "</ul>")
+    off = r.get("official") or {}
+    if off.get("exact"):
+        out.append(f"<p>Identical to the official file of {escape(off.get('project', ''))} {escape(off.get('version', ''))} "
+                   f"on {escape(off.get('source', ''))}.</p>")
+    out.append(f"<p class=muted>SHA-256 <code>{escape(item.get('sha256', ''))}</code><br>Analysed {when} · engine "
+               f"{escape(str(r.get('engine', '?')))}. A sandbox run shows what a mod did in a few minutes - "
+               f"\"nothing observed\" is not a guarantee.</p>")
+    return "".join(out)

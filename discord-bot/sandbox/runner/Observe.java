@@ -395,13 +395,27 @@ public final class Observe {
     /** owner.name+desc of a call -> name of the wrapper in {@link Observe} (always static, same arguments + site). */
     static final Map<String, String> CALLS = new HashMap<>();
     /** Calls whose wrapper takes no site argument (hot paths: clocks). */
-    static final Set<String> NO_SITE = Set.of("java/lang/System.currentTimeMillis()J", "java/lang/System.nanoTime()J");
+    static final Set<String> NO_SITE = Set.of("java/lang/System.currentTimeMillis()J", "java/lang/System.nanoTime()J",
+            "java/time/Instant.now()Ljava/time/Instant;", "java/time/LocalDate.now()Ljava/time/LocalDate;",
+            "java/time/LocalDateTime.now()Ljava/time/LocalDateTime;", "java/time/LocalTime.now()Ljava/time/LocalTime;",
+            "java/time/ZonedDateTime.now()Ljava/time/ZonedDateTime;", "java/time/OffsetDateTime.now()Ljava/time/OffsetDateTime;",
+            "java/util/Calendar.getInstance()Ljava/util/Calendar;", "java/time/Clock.systemDefaultZone()Ljava/time/Clock;",
+            "java/time/Clock.systemUTC()Ljava/time/Clock;");
     /** Wrappers whose parameter types differ from the call (classes the observer cannot reference, e.g. JNA's). */
     static final Map<String, String> DESC_OVERRIDE = new HashMap<>();
 
     static {
         // time
         CALLS.put("java/lang/System.currentTimeMillis()J", "millis");
+        CALLS.put("java/time/Instant.now()Ljava/time/Instant;", "instantNow");
+        CALLS.put("java/time/LocalDate.now()Ljava/time/LocalDate;", "localDateNow");
+        CALLS.put("java/time/LocalDateTime.now()Ljava/time/LocalDateTime;", "localDateTimeNow");
+        CALLS.put("java/time/LocalTime.now()Ljava/time/LocalTime;", "localTimeNow");
+        CALLS.put("java/time/ZonedDateTime.now()Ljava/time/ZonedDateTime;", "zonedNow");
+        CALLS.put("java/time/OffsetDateTime.now()Ljava/time/OffsetDateTime;", "offsetNow");
+        CALLS.put("java/util/Calendar.getInstance()Ljava/util/Calendar;", "calendarNow");
+        CALLS.put("java/time/Clock.systemDefaultZone()Ljava/time/Clock;", "clockDefault");
+        CALLS.put("java/time/Clock.systemUTC()Ljava/time/Clock;", "clockUtc");
         CALLS.put("java/lang/System.nanoTime()J", "nanos");
         CALLS.put("java/lang/Thread.sleep(J)V", "sleep");
         CALLS.put("java/lang/Thread.sleep(JI)V", "sleep");
@@ -501,6 +515,11 @@ public final class Observe {
             CALLS.put(lk + m + "(Ljava/lang/Class;Ljava/lang/String;Ljava/lang/Class;)Ljava/lang/invoke/MethodHandle;", "l_" + m);
         }
         CALLS.put(lk + "findVarHandle(Ljava/lang/Class;Ljava/lang/String;Ljava/lang/Class;)Ljava/lang/invoke/VarHandle;", "l_findVarHandle");
+        // strings built or decoded at runtime (hidden URLs, webhooks, tokens)
+        CALLS.put("java/lang/StringBuilder.toString()Ljava/lang/String;", "sbString");
+        CALLS.put("java/lang/StringBuffer.toString()Ljava/lang/String;", "sbufString");
+        CALLS.put("java/util/Base64$Decoder.decode(Ljava/lang/String;)[B", "b64String");
+        CALLS.put("java/util/Base64$Decoder.decode([B)[B", "b64Bytes");
         // file probes
         for (String m : new String[]{"exists", "isDirectory", "isFile", "canRead"}) CALLS.put("java/io/File." + m + "()Z", "f_" + m);
         CALLS.put("java/io/File.list()[Ljava/lang/String;", "f_list");
@@ -558,6 +577,7 @@ public final class Observe {
                     @Override
                     public MethodVisitor visitMethod(int access, String m, String desc, String sig, String[] ex) {
                         MethodVisitor mv = super.visitMethod(access, m, desc, sig, ex);
+                        boolean returnsString = desc.endsWith(")Ljava/lang/String;");
                         String site;
                         if (modClass) {
                             site = dotted + "." + m;
@@ -593,6 +613,34 @@ public final class Observe {
                                         DESC_OVERRIDE.getOrDefault(key, wrapperDesc(op, owner, md, withSite)), false);
                                 changed[0] = true;
                             }
+
+                            @Override
+                            public void visitInvokeDynamicInsn(String n, String d, org.objectweb.asm.Handle bsm, Object... args) {
+                                super.visitInvokeDynamicInsn(n, d, bsm, args);
+                                // "a" + b compiled by Java 9+ (StringConcatFactory): check the result like StringBuilder's
+                                if (modClass && bsm.getOwner().equals("java/lang/invoke/StringConcatFactory")
+                                        && d.endsWith(")Ljava/lang/String;")) {
+                                    super.visitInsn(Opcodes.DUP);
+                                    super.visitLdcInsn(site);
+                                    super.visitMethodInsn(Opcodes.INVOKESTATIC, "de/antirat/sandbox/Observe", "concatenated",
+                                            "(Ljava/lang/String;Ljava/lang/String;)V", false);
+                                    changed[0] = true;
+                                }
+                            }
+
+                            @Override
+                            public void visitInsn(int op) {
+                                // every String a mod method returns is checked for hidden URLs/webhooks/tokens
+                                // (decryption helpers return what they decrypted)
+                                if (op == Opcodes.ARETURN && returnsString && modClass) {
+                                    super.visitInsn(Opcodes.DUP);
+                                    super.visitLdcInsn(site);
+                                    super.visitMethodInsn(Opcodes.INVOKESTATIC, "de/antirat/sandbox/Observe", "returned",
+                                            "(Ljava/lang/String;Ljava/lang/String;)V", false);
+                                    changed[0] = true;
+                                }
+                                super.visitInsn(op);
+                            }
                         };
                     }
                 }, 0);
@@ -618,8 +666,29 @@ public final class Observe {
     }
 
     // ---- time
+    /** Second-run variant: the whole clock runs N days ahead (rats with a date trigger). */
+    static final long CLOCK_OFFSET = Long.getLong("antirat.sb.clockdays", 0L) * 86_400_000L;
+
     public static long millis() {
-        return System.currentTimeMillis() + skewMs;
+        return System.currentTimeMillis() + skewMs + CLOCK_OFFSET;
+    }
+
+    // the java.time / Calendar clocks follow the same (skewed, offset) time as currentTimeMillis
+    public static java.time.Instant instantNow() { return java.time.Instant.ofEpochMilli(millis()); }
+    public static java.time.LocalDate localDateNow() { return java.time.LocalDate.ofInstant(instantNow(), java.time.ZoneId.systemDefault()); }
+    public static java.time.LocalDateTime localDateTimeNow() { return java.time.LocalDateTime.ofInstant(instantNow(), java.time.ZoneId.systemDefault()); }
+    public static java.time.LocalTime localTimeNow() { return java.time.LocalTime.ofInstant(instantNow(), java.time.ZoneId.systemDefault()); }
+    public static java.time.ZonedDateTime zonedNow() { return java.time.ZonedDateTime.ofInstant(instantNow(), java.time.ZoneId.systemDefault()); }
+    public static java.time.OffsetDateTime offsetNow() { return java.time.OffsetDateTime.ofInstant(instantNow(), java.time.ZoneId.systemDefault()); }
+    static java.time.Clock clockOffset(java.time.Clock c) {
+        return java.time.Clock.offset(c, java.time.Duration.ofMillis(skewMs + CLOCK_OFFSET));
+    }
+    public static java.time.Clock clockDefault() { return clockOffset(java.time.Clock.systemDefaultZone()); }
+    public static java.time.Clock clockUtc() { return clockOffset(java.time.Clock.systemUTC()); }
+    public static java.util.Calendar calendarNow() {
+        java.util.Calendar c = java.util.Calendar.getInstance();
+        c.setTimeInMillis(millis());
+        return c;
     }
 
     public static long nanos() {
@@ -977,6 +1046,69 @@ public final class Observe {
     public static long freeSpace(File f, String site) {
         check("disk size", site);
         return WINDOWS ? FAKE_FREE : f.getUsableSpace();
+    }
+
+    // ---- runtime strings
+    static final Pattern URL_RX = Pattern.compile("(?i)\\b(?:https?|wss?|ftp)://[^\\s\"'<>\\\\]{4,300}");
+    static final Pattern TELEGRAM_RX = Pattern.compile("\\b\\d{8,10}:[A-Za-z0-9_-]{35}\\b");
+    static final Pattern IP_PORT_RX = Pattern.compile("\\b(?:\\d{1,3}\\.){3}\\d{1,3}:\\d{2,5}\\b");
+    static final java.util.concurrent.atomic.AtomicInteger DECODED = new java.util.concurrent.atomic.AtomicInteger();
+
+    /** Looks for URLs, Telegram bot tokens and ip:port in a string the mod produced at runtime. Cheap pre-checks first:
+     *  this runs for every StringBuilder.toString() of a mod. */
+    static void inspect(String s, String how, String site) {
+        if (s == null || site == null || s.length() < 10 || s.length() > 100_000 || DECODED.get() > 400) return;
+        boolean url = s.indexOf("://") > 0, colon = s.indexOf(':') > 0;
+        if (!url && !colon) return;
+        try {
+            if (url) {
+                Matcher m = URL_RX.matcher(s);
+                while (m.find()) decoded(m.group(), "url", how, site);
+            }
+            if (colon) {
+                Matcher m = TELEGRAM_RX.matcher(s);
+                while (m.find()) decoded(m.group(), "telegram", how, site);
+                m = IP_PORT_RX.matcher(s);
+                while (m.find()) decoded(m.group(), "ip", how, site);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    static void decoded(String value, String kind, String how, String site) {
+        if (value.startsWith("http://www.w3.org/") || value.startsWith("http://ns.adobe.com/")) return;
+        if (SEEN.add("decoded|" + value) && DECODED.incrementAndGet() <= 400) {
+            emit("{\"type\":\"decoded\",\"value\":" + q(value) + ",\"kind\":\"" + kind + "\",\"how\":\"" + how
+                    + "\",\"by\":" + q(site) + "}");
+        }
+    }
+
+    public static void returned(String s, String site) { inspect(s, "method result", site); }
+
+    public static void concatenated(String s, String site) { inspect(s, "built string", site); }
+
+    public static String sbString(StringBuilder sb, String site) {
+        String s = sb.toString();
+        inspect(s, "built string", site);
+        return s;
+    }
+
+    public static String sbufString(StringBuffer sb, String site) {
+        String s = sb.toString();
+        inspect(s, "built string", site);
+        return s;
+    }
+
+    public static byte[] b64String(java.util.Base64.Decoder d, String in, String site) {
+        byte[] out = d.decode(in);
+        inspect(new String(out, StandardCharsets.ISO_8859_1), "base64", site);
+        return out;
+    }
+
+    public static byte[] b64Bytes(java.util.Base64.Decoder d, byte[] in, String site) {
+        byte[] out = d.decode(in);
+        inspect(new String(out, StandardCharsets.ISO_8859_1), "base64", site);
+        return out;
     }
 
     // ---- reflection lookups

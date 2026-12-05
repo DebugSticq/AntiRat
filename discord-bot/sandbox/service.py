@@ -20,10 +20,11 @@ import sqlite3
 import threading
 import time
 import uuid
+import zlib
 from pathlib import Path
 from typing import Any
 
-from . import orchestrator
+from . import orchestrator, staticscan
 
 log = logging.getLogger("antirat.sandbox.service")
 
@@ -46,6 +47,14 @@ CREATE TABLE IF NOT EXISTS runs (
     report TEXT
 );
 CREATE INDEX IF NOT EXISTS runs_sha ON runs(sha256);
+CREATE TABLE IF NOT EXISTS families (
+    run_id TEXT PRIMARY KEY,
+    sha256 TEXT NOT NULL,
+    file TEXT,
+    verdict TEXT,
+    started REAL,
+    features BLOB
+);
 CREATE INDEX IF NOT EXISTS runs_started ON runs(started);
 """
 SAFE_NAME = re.compile(r"[^A-Za-z0-9._ +()-]")
@@ -129,6 +138,23 @@ class History:
         return {"verdicts": {r[0]: r[1] for r in rows}, "cachedHits": cached, "last24h": day,
                 "avgSeconds": round(avg or 0)}
 
+    def add_family(self, run_id: str, sha: str, file: str, verdict: str, started: float, features: list[str]) -> None:
+        blob = zlib.compress(" ".join(features).encode(), 6)
+        with self.lock:
+            self.db.execute("INSERT OR REPLACE INTO families VALUES (?,?,?,?,?,?)", (run_id, sha, file, verdict, started, blob))
+            self.db.commit()
+
+    def families(self, limit: int = 3000) -> list[tuple[sqlite3.Row, list[str]]]:
+        with self.lock:
+            rows = self.db.execute("SELECT * FROM families ORDER BY started DESC LIMIT ?", (limit,)).fetchall()
+        out = []
+        for r in rows:
+            try:
+                out.append((r, zlib.decompress(r["features"]).decode().split()))
+            except (zlib.error, TypeError):
+                continue
+        return out
+
     def recent(self, days: int = 30, limit: int = 3000) -> list[sqlite3.Row]:
         with self.lock:
             return self.db.execute("SELECT * FROM runs WHERE started>=? ORDER BY started DESC LIMIT ?",
@@ -167,6 +193,8 @@ class SandboxService:
         self.lock = threading.Lock()
         self.live_runs: dict[str, dict[str, Any]] = {}
         self.runs_done = 0
+        self.retry = os.environ.get("SANDBOX_RETRY", "1") == "1"
+        self.second_run = os.environ.get("SANDBOX_SECOND_RUN", "1") == "1"
 
     @staticmethod
     def from_env(state_default: str = "/var/lib/antirat-sandbox") -> "SandboxService":
@@ -209,6 +237,7 @@ class SandboxService:
                 report["cached"] = {"at": row["finished"], "runId": row["id"]}
                 rid = uuid.uuid4().hex[:12]
                 report["runId"] = rid
+                report["sha256"] = sha
                 self.history.add(rid, sha, report, requester, now, now, cached_from=row["id"])
                 return report
         rid = run_id or uuid.uuid4().hex[:12]
@@ -223,6 +252,38 @@ class SandboxService:
             self.live_runs[rid] = info
         started = time.time()
         try:
+            report = self._attempt(jar_path, display, rid, info)
+            # a sandbox hiccup (Docker, boot timeout) is not the mod's fault: try once more
+            if self.retry and boot_failure(report):
+                info.update(phase="queued", note="second attempt after a start problem")
+                first = report
+                report = self._attempt(jar_path, display, rid, info)
+                report["retried"] = {"verdict": first.get("verdict"), "summary": first.get("summary", "")[:300]}
+            testsuite = str((requester or {}).get("name", "")) == "testsuite"
+            fingerprint = staticscan.fingerprint(jar_path)
+            match_family(self, report, sha, fingerprint)
+            # nothing (or little) seen but signs of waiting/hiding: run again under other conditions
+            if self.second_run and needs_second_run(report):
+                variant = {"clock_days": 35, "multiplayer": not bool((report.get("game") or {}).get("multiplayer"))}
+                info.update(phase="queued", note="second run: clock +35 days" + (", server join" if variant["multiplayer"] else ""))
+                second = self._attempt(jar_path, display, rid, info, seconds=min(600, info["seconds"] + 60), **variant)
+                report = merge_runs(report, second, variant)
+            if report.get("verdict") in ("malicious", "suspicious") and fingerprint and not testsuite:
+                self.history.add_family(rid, sha, display, report["verdict"], started, fingerprint)
+        finally:
+            with self.lock:
+                self.live_runs.pop(rid, None)
+        report["runId"] = rid
+        report["sha256"] = sha
+        self.history.add(rid, sha, report, requester, started, time.time())
+        self.runs_done += 1
+        self.prune()
+        return report
+
+    def _attempt(self, jar_path: Path, display: str, rid: str, info: dict[str, Any], seconds: int | None = None,
+                 clock_days: int = 0, multiplayer: bool | None = None) -> dict[str, Any]:
+        started = time.time()
+        try:
             with self.sem:
                 started = time.time()
                 info["startedAt"] = started
@@ -232,21 +293,14 @@ class SandboxService:
                     info["phase"] = phase
                     if work is not None:
                         info["work"] = str(work)
-                report = orchestrator.run_sandbox(jar_path, runtime=self.runtime, seconds=info["seconds"], name=display,
-                                                  run_id=rid, on_progress=progress)
+                return orchestrator.run_sandbox(jar_path, runtime=self.runtime, seconds=seconds or info["seconds"],
+                                                name=display, run_id=rid, on_progress=progress, clock_days=clock_days,
+                                                multiplayer=multiplayer)
         except Exception as ex:
             log.exception("run %s failed", rid)
-            report = {"file": display, "modName": display, "verdict": "failed", "seconds": int(time.time() - started),
-                      "summary": f"The sandbox itself failed: {str(ex)[:300]}", "token": {"read": False, "readBy": [], "sent": []},
-                      "game": {"started": False}, "error": str(ex)[:500]}
-        finally:
-            with self.lock:
-                self.live_runs.pop(rid, None)
-        report["runId"] = rid
-        self.history.add(rid, sha, report, requester, started, time.time())
-        self.runs_done += 1
-        self.prune()
-        return report
+            return {"file": display, "modName": display, "verdict": "failed", "seconds": int(time.time() - started),
+                    "summary": f"The sandbox itself failed: {str(ex)[:300]}", "token": {"read": False, "readBy": [], "sent": []},
+                    "game": {"started": False}, "error": str(ex)[:500]}
 
     def rerun(self, run_id: str, requester: dict[str, Any]) -> str:
         """Runs a stored file again (fresh) in the background; returns the new run id."""
@@ -319,6 +373,71 @@ class SandboxService:
     def dashboard(self, days: int = 30) -> dict[str, Any]:
         """Trends, top lists, the last test-suite run and host health for the dashboard overview."""
         return dashboard_stats(self, days)
+
+
+RANK = {"malicious": 3, "suspicious": 2, "nothing": 1, "failed": 0}
+FAMILY_MIN = 0.5      # shown as a note
+FAMILY_STRONG = 0.8   # with a malicious run: suspicious
+
+
+def boot_failure(report: dict[str, Any]) -> bool:
+    """Failed for a reason that is not the mod: Docker trouble, boot timeout - worth a second attempt."""
+    if report.get("verdict") != "failed":
+        return False
+    text = report.get("summary", "")
+    game = report.get("game") or {}
+    return not (game.get("unsupportedVersion") or game.get("unsupportedLoader") or "Fabric could not load" in text or "Built for Minecraft" in text
+                or game.get("crash"))
+
+
+def needs_second_run(report: dict[str, Any]) -> bool:
+    """Nothing conclusive, but signs that the mod waits or hides."""
+    if report.get("verdict") not in ("nothing", "suspicious"):
+        return False
+    token = report.get("token") or {}
+    return bool((report.get("antiAnalysis") or {}).get("evasive")
+                or any(d.get("hidden") and d.get("webhook") for d in report.get("decoded") or [])
+                or (token.get("read") and not token.get("sent"))
+                or (report.get("family") or {}).get("similarity", 0) >= FAMILY_MIN)
+
+
+def merge_runs(first: dict[str, Any], second: dict[str, Any], variant: dict[str, Any]) -> dict[str, Any]:
+    """The more conclusive run becomes the report; the other one is summarised in it."""
+    how = "clock +" + str(variant.get("clock_days", 0)) + " days" + (", server join" if variant.get("multiplayer") else "")
+    if RANK.get(second.get("verdict"), 0) > RANK.get(first.get("verdict"), 0):
+        main, other, label = second, first, "firstRun"
+        note = f"a second run ({how}) found more than the first one"
+    else:
+        main, other, label = first, second, "secondRun"
+        note = f"a second run ({how}) found nothing more"
+    main[label] = {"verdict": other.get("verdict"), "summary": other.get("summary", "")[:400], "variant": how}
+    for key in ("family", "official"):
+        if key in other and key not in main:
+            main[key] = other[key]
+    orchestrator.add_findings(main, notes=[note])
+    return main
+
+
+def match_family(svc: "SandboxService", report: dict[str, Any], sha: str, fingerprint: list[str]) -> None:
+    """Compares the jar's code fingerprint with earlier malicious/suspicious runs (renamed/repacked rats)."""
+    if len(fingerprint) < 30:
+        return
+    best, best_sim = None, 0.0
+    for row, feats in svc.history.families():
+        if row["sha256"] == sha:
+            continue
+        sim = staticscan.similarity(fingerprint, feats)
+        if sim > best_sim:
+            best, best_sim = row, sim
+    if best is None or best_sim < FAMILY_MIN:
+        return
+    report["family"] = {"runId": best["run_id"], "file": best["file"], "verdict": best["verdict"],
+                        "similarity": round(best_sim, 2), "sha256": best["sha256"]}
+    text = f"shares {int(best_sim * 100)}% of its code with {best['file']} ({best['verdict']}, run {best['run_id']})"
+    if best["verdict"] == "malicious" and best_sim >= FAMILY_STRONG:
+        orchestrator.add_findings(report, sus=[text])
+    else:
+        orchestrator.add_findings(report, notes=[text])
 
 
 TECHNIQUES = [("session token theft", r"decoy session token"), ("Discord token theft", r"fake Discord token"),
@@ -417,6 +536,11 @@ def dashboard_stats(svc: "SandboxService", days: int = 30) -> dict[str, Any]:
         suite = json.loads((svc.state / "testsuite.json").read_text())
     except (OSError, ValueError):
         pass
+    ops = None
+    try:
+        ops = json.loads((svc.state / "maintenance.json").read_text())
+    except (OSError, ValueError):
+        pass
     try:
         load = os.getloadavg()
     except OSError:
@@ -431,7 +555,7 @@ def dashboard_stats(svc: "SandboxService", days: int = 30) -> dict[str, Any]:
     return {"days": series,
             "top": {"hosts": hosts.most_common(10), "webhooks": hooks.most_common(10), "techniques": techs.most_common(12),
                     "files": sorted(files.values(), key=lambda f: (-f["count"], -(f["last"] or 0)))[:10]},
-            "testsuite": suite,
+            "testsuite": suite, "ops": ops,
             "health": {"load": [round(x, 2) for x in load], "cpus": os.cpu_count(), "memory": _meminfo(), "disk": disk_d,
                        "images": _docker_images(), "running": running, "waiting": svc.waiting(), "parallel": svc.parallel,
                        "queueLimit": svc.queue_limit, "storedJars": len(list(svc.jars.glob("*.jar")))},

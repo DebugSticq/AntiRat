@@ -18,7 +18,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from .. import embeds
+from .. import embeds, i18n
 from ..antirat import sha256_file
 from ..theme import RED, e
 from ..views import scan_view
@@ -136,7 +136,7 @@ class Links(commands.Cog):
         scan = self.bot.get_cog("Scan")
         auto = scan.wants_sandbox(result) and not private  # type: ignore[union-attr]
         note = f"{e('queue')} Queued automatically - the report follows below." if auto else ""
-        em = embeds.scan_embed(result, interaction.user, self.bot.user, note)
+        em = i18n.localize(embeds.scan_embed(result, interaction.user, self.bot.user, note), i18n.lang_of(self.bot, interaction.guild))
         em.add_field(name=f"{e('link')} Source", value=f"<{url[:200]}>", inline=False)
         msg = await interaction.followup.send(embed=em, view=scan_view(
             result.sha256, self.bot.sandbox.enabled and not auto, community=self.bot.community_link(interaction.guild)),
@@ -176,7 +176,7 @@ class Links(commands.Cog):
                     f"{e('danger')} Removed a link to a dangerous jar",
                     f"{message.author.mention} in {message.channel.mention}: **{name}** ({result.score} pts)\n"
                     f"<{url[:300]}>\n`{result.sha256}`", RED))
-            em = embeds.scan_embed(result, message.author, self.bot.user)
+            em = i18n.localize(embeds.scan_embed(result, message.author, self.bot.user), i18n.lang_of(self.bot, message.guild))
             em.add_field(name=f"{e('link')} Source", value="link removed" if removed else f"<{url[:200]}>", inline=False)
             view = scan_view(result.sha256, self.bot.sandbox.enabled, community=self.bot.community_link(message.guild))
             if removed:

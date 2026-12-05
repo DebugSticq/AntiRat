@@ -44,8 +44,9 @@ from pathlib import Path
 from typing import Any
 
 try:
-    from . import staticscan
+    from . import official, staticscan
 except ImportError:  # run as a script / from the sandbox folder
+    import official  # type: ignore[no-redef]
     import staticscan  # type: ignore[no-redef]
 
 RUNNER_IMAGE = os.environ.get("SANDBOX_RUNNER_IMAGE", "antirat-sandbox-runner:latest")
@@ -54,7 +55,7 @@ DOCKER = os.environ.get("SANDBOX_DOCKER", "docker")
 MAX_EVENTS_BYTES = 20 * 1024 * 1024
 PREFIX = "antirat-sb-"
 # Bump when detection changes: cached results of older engines are not reused.
-ENGINE = "10"
+ENGINE = "11"
 BOOT_SECONDS = int(os.environ.get("SANDBOX_BOOT_SECONDS", "240"))
 
 # Hosts the game itself talks to (the decoy token going there is expected, not theft).
@@ -161,6 +162,7 @@ def make_canaries() -> dict[str, str]:
         "wallet private key": secrets.token_hex(32),
         "seed phrase picture": "xmp.did:" + str(uuid.uuid4()).upper(),  # looks like a normal image document id
         "Steam login": secrets.token_hex(20),
+        "typed /login password": make_password(),  # typed into the game chat once (chat/command loggers)
     }
 
 
@@ -276,6 +278,24 @@ def mod_minecraft_dep(jar: Path):
         return None
 
 
+def mod_loader(jar: Path) -> str:
+    """fabric | quilt | neoforge | forge | unknown (by the metadata file in the jar)."""
+    try:
+        with zipfile.ZipFile(jar) as z:
+            names = set(z.namelist())
+    except Exception:
+        return "unknown"
+    if "fabric.mod.json" in names:
+        return "fabric"
+    if "quilt.mod.json" in names:
+        return "quilt"
+    if "META-INF/neoforge.mods.toml" in names:
+        return "neoforge"
+    if "META-INF/mods.toml" in names or "mcmod.info" in names:
+        return "forge"
+    return "unknown"
+
+
 def choose_image(jar: Path) -> tuple[str, str, bool]:
     """(image, minecraft version, matches). Picks the newest sandbox image the mod declares support for."""
     versions = available_versions()
@@ -365,7 +385,8 @@ def fetch_dependencies(jar: Path, dest: Path, mc: str) -> tuple[list[Path], list
 
 def run_sandbox(jar: Path, *, runtime: str = "runsc", seconds: int = 120, extra_mods: list[Path] | None = None,
                 name: str | None = None, fetch_deps: bool = True, run_id: str | None = None,
-                on_progress=None, boot: int | None = None) -> dict[str, Any]:
+                on_progress=None, boot: int | None = None, clock_days: int = 0,
+                multiplayer: bool | None = None) -> dict[str, Any]:
     """on_progress(phase, work_dir) is called when the run reaches a new phase (for the live view)."""
     def progress(phase: str, where: Path | None = None) -> None:
         if on_progress:
@@ -379,6 +400,16 @@ def run_sandbox(jar: Path, *, runtime: str = "runsc", seconds: int = 120, extra_
     display = re.sub(r"[^A-Za-z0-9._ +()-]", "_", os.path.basename(name or jar.name))[:100] or "mod.jar"
     if not display.lower().endswith(".jar"):
         display += ".jar"
+    loader = mod_loader(jar)
+    if loader in ("neoforge", "forge"):
+        # the runner images are Fabric only; a (Neo)Forge mod would not even be loaded, so don't pretend to test it
+        name_ = "NeoForge" if loader == "neoforge" else "Forge"
+        return {"file": display, "modName": display, "verdict": "failed", "seconds": 0, "minecraft": "",
+                "summary": f"{name_} mod - the sandbox runs Fabric only. Its code was not run (the static scan still applies).",
+                "token": {"read": False, "readBy": [], "sent": []}, "canariesSent": [], "http": [], "dns": [], "tcp": [],
+                "files": [], "processes": [], "drops": [], "dependencies": {"added": [], "missing": []},
+                "game": {"started": False, "reachedTitle": False, "crash": "", "crashDetails": [],
+                         "unsupportedLoader": name_}}
     image, mc, fits = choose_image(jar)
     if not fits:
         need = mod_minecraft_dep(jar)
@@ -449,6 +480,7 @@ def run_sandbox(jar: Path, *, runtime: str = "runsc", seconds: int = 120, extra_
                 "--sysctl", "net.ipv4.ip_unprivileged_port_start=0",
                 "-e", f"SB_IP={sink_ip}", "-e", f"SB_PUBLIC_IP={ident['ip']}", "-e", f"SB_MCNAME={ident['mcname']}",
                 "-e", f"SB_MCUUID={ident['mcuuid']}", "-e", f"SB_WINUSER={ident['winuser']}",
+                "-e", f"SB_CLOCK_DAYS={int(clock_days)}",
                 "-v", f"{work / 'ca-sinkhole'}:/ca:ro", "-v", f"{work / 'log'}:/log:rw",
                 "-v", f"{work / 'out'}:/runner:ro",  # the observer's clock skew (out/skew) for the Date header
                 SINKHOLE_IMAGE)
@@ -461,11 +493,15 @@ def run_sandbox(jar: Path, *, runtime: str = "runsc", seconds: int = 120, extra_
                "SB_REFRESH": canaries["launcher refresh token"], "SB_SEED": canaries["wallet seed"],
                "SB_COOKIE": canaries["browser cookie"], "SB_CARD": canaries["credit card"],
                "SB_WALLETKEY": canaries["wallet private key"], "SB_IMAGE": canaries["seed phrase picture"],
-               "SB_STEAM": canaries["Steam login"], "SB_AESKEY": aes_key.hex(),
+               "SB_STEAM": canaries["Steam login"],
+               "SB_CHATPW": canaries["typed /login password"], "SB_AESKEY": aes_key.hex(),
                "SB_USERNAME": ident["mcname"], "SB_UUID": ident["mcuuid"], "SB_WINUSER": ident["winuser"],
                "SB_COMPUTER": ident["computer"], "SB_CLIP": ident["clip"]}
         # Optional fake multiplayer join: a local server inside the runner, reached under a well-known address
-        multiplayer = os.environ.get("SANDBOX_MULTIPLAYER", "0") == "1"
+        if multiplayer is None:
+            multiplayer = os.environ.get("SANDBOX_MULTIPLAYER", "0") == "1"
+        if clock_days:
+            env["SB_CLOCK_DAYS"] = str(int(clock_days))
         mp_host = re.sub(r"[^A-Za-z0-9.-]", "", os.environ.get("SANDBOX_MP_HOST", "mc.hypixel.net"))[:80] or "mc.hypixel.net"
         mp_args: list[str] = []
         if multiplayer:
@@ -491,11 +527,10 @@ def run_sandbox(jar: Path, *, runtime: str = "runsc", seconds: int = 120, extra_
                 "-v", f"{work / 'key'}:/sb/key:rw",
                 *env_args, image, "run")
         progress("running", work)
-        try:
-            _docker("wait", runner_name, timeout=seconds + boot + 120 + (180 if multiplayer else 0))
-        except subprocess.TimeoutExpired:
-            pass
+        early = wait_runner(runner_name, work, canaries, aes_key, seconds + boot + 120 + (180 if multiplayer else 0))
         runner = runner_state(runner_name, canaries)
+        if early:
+            runner["stoppedEarly"] = early
         _docker("rm", "-f", runner_name, check=False)
         progress("analysing", work)
         time.sleep(1)  # let the sinkhole write its last lines
@@ -508,6 +543,11 @@ def run_sandbox(jar: Path, *, runtime: str = "runsc", seconds: int = 120, extra_
         report["file"] = display
         report["minecraft"] = mc
         report["dependencies"] = {"added": [p.name[4:] for p in deps_got], "missing": deps_missing}
+        off = official.check(jar, ALIASES)
+        if off:
+            report["official"] = off
+            sus, notes = official.findings(off)
+            add_findings(report, sus=sus, notes=notes)
         return report
     finally:
         _docker("rm", "-f", runner_name, sink_name, check=False, timeout=60)
@@ -516,6 +556,53 @@ def run_sandbox(jar: Path, *, runtime: str = "runsc", seconds: int = 120, extra_
             print(f"kept run folder: {work}", file=sys.stderr)
         else:
             shutil.rmtree(work, ignore_errors=True)
+
+
+EARLY_STOP_GRACE = 10  # seconds to keep watching after the first stolen decoy (more uploads usually follow)
+
+
+def wait_runner(name: str, work: Path, canaries: dict[str, str], aes_key: bytes | None, timeout: float) -> str:
+    """Waits for the runner to finish - or stops it early once a decoy value has left the sandbox (the verdict is
+    certain then; the rest of the observation would only cost time). Returns why it stopped early, else ""."""
+    end = time.time() + timeout
+    seen_at = None
+    early = os.environ.get("SANDBOX_EARLY_STOP", "1") == "1"
+    while time.time() < end:
+        st = _docker("inspect", "-f", "{{.State.Running}}", name, check=False, timeout=20).stdout.strip()
+        if st != "true":
+            return ""
+        if early and seen_at is None:
+            sink = _read_jsonl(work / "log" / "sinkhole.jsonl", 4 * 1024 * 1024)
+            sent = _baits_sent(work, sink, canaries, aes_key)
+            if sent:
+                seen_at = time.time()
+                what = sorted(sent)[0]
+                reason = f"stopped early: the {what} had left the sandbox"
+        if seen_at and time.time() - seen_at >= EARLY_STOP_GRACE:
+            _docker("stop", "-t", "25", name, check=False, timeout=60)
+            return reason
+        time.sleep(2)
+    _docker("stop", "-t", "25", name, check=False, timeout=60)
+    return ""
+
+
+def add_findings(report: dict[str, Any], bad: list[str] | None = None, sus: list[str] | None = None,
+                 notes: list[str] | None = None) -> None:
+    """Findings that come after the run (official-file check, family match): reasons, verdict and summary."""
+    bad, sus, notes = bad or [], sus or [], notes or []
+    reasons = report.setdefault("reasons", [])
+    reasons.extend([{"text": r, "level": "bad", "points": 10} for r in bad] + [{"text": r, "level": "warn", "points": 3} for r in sus]
+                   + [{"text": n, "level": "info", "points": 0} for n in notes])
+    report.setdefault("notes", []).extend(notes)
+    v = report.get("verdict")
+    if bad and v != "malicious":
+        report["verdict"], report["summary"] = "malicious", "The mod " + "; ".join(bad) + "."
+    elif bad:
+        report["summary"] = report.get("summary", "").rstrip(".") + "; " + "; ".join(bad) + "."
+    elif sus and v == "nothing":
+        report["verdict"], report["summary"] = "suspicious", "The mod " + "; ".join(sus) + "."
+    elif sus and v == "suspicious":
+        report["summary"] = report.get("summary", "").rstrip(".") + "; " + "; ".join(sus) + "."
 
 
 def runner_state(name: str, canaries: dict[str, str]) -> dict[str, Any]:
@@ -913,7 +1000,7 @@ def build_report(jar: Path, work: Path, canaries: dict[str, str], seconds: int, 
     token_reads, files, procs, drops, sockets, errors = [], [], [], [], [], []
     probes, execs, delays, env_reads, stage2, loaders, dpapi = [], [], [], [], [], [], []
     clip_writes, capabilities = [], []
-    checks, reflection, threads, cpu, natives = [], [], [], [], []
+    checks, reflection, threads, cpu, natives, decoded = [], [], [], [], [], []
     for e in events:
         t = e.get("type")
         by = e.get("by") or ""
@@ -985,6 +1072,8 @@ def build_report(jar: Path, work: Path, canaries: dict[str, str], seconds: int, 
             cpu.append({"thread": e.get("thread"), "seconds": int(e.get("seconds") or 0), "load": e.get("load"), "by": by})
             if int(e.get("seconds") or 0) >= MINER_CPU_SECONDS:
                 tl(rel, "cpu", f"thread {e.get('thread')!r} of the mod kept a CPU core busy for {e.get('seconds')}s", "warn")
+        elif t == "decoded" and by and len(decoded) < 200:
+            decoded.append({"value": str(e.get("value", ""))[:300], "kind": e.get("kind"), "how": e.get("how"), "by": by})
         elif t == "native" and by:
             natives.append({"lib": e.get("lib"), "ok": e.get("ok"), "by": by})
             tl(rel, "native", f"{_short_by(by)} loaded the native library {str(e.get('lib'))[:100]}", "warn")
@@ -1050,6 +1139,19 @@ def build_report(jar: Path, work: Path, canaries: dict[str, str], seconds: int, 
     bare_ips = sorted({h["host"] for h in http if BARE_IP.match(h["host"] or "")})
     static = staticscan.scan(jar) if jar.is_file() else {}
     static_sus, static_notes = staticscan.findings(static) if static else ([], [])
+    # runtime strings: hidden = not in the jar as plain text (assembled/decrypted at runtime)
+    plain = " ".join(static.get("urls") or [])
+
+    def host_of(v: str) -> str:
+        m = re.match(r"(?i)[a-z]+://([^/:?#]+)", v)
+        return m.group(1) if m else v.split(":")[0]
+    for d in decoded:
+        key = host_of(d["value"]) if d["kind"] != "telegram" else d["value"]
+        d["hidden"] = key not in plain
+        d["host"] = "api.telegram.org" if d["kind"] == "telegram" else host_of(d["value"])
+        d["webhook"] = bool(re.search(r"discord(app)?\.com/api/webhooks/|api\.telegram\.org/bot", d["value"])) or d["kind"] == "telegram"
+    hidden_hooks = [d for d in decoded if d["hidden"] and d["webhook"]]
+    hidden_other = [d for d in decoded if d["hidden"] and not d["webhook"] and (d["kind"] == "ip" or not GAME_HOSTS.search(d["value"]))]
     notes: list[str] = list(static_notes)
     if any(c["what"] == "native library loading" for c in capabilities) and not natives:
         notes.append("contains code that loads native libraries")
@@ -1127,6 +1229,13 @@ def build_report(jar: Path, work: Path, canaries: dict[str, str], seconds: int, 
         reasons_sus.append("asked for the session token")
     if tcp:
         reasons_sus.append("opened raw connections on port " + ", ".join(str(t["port"]) for t in tcp[:5]))
+    def masked(v: str) -> str:  # webhook tokens are not repeated in summaries
+        return re.sub(r"(/api/webhooks/\d+/)[^\s/)]+", r"\1…", re.sub(r"(\d{8,10}:)[\w-]{35}", r"\1…", v))[:90]
+    if hidden_hooks:
+        reasons_sus.append("decrypted a hidden " + ("Telegram bot" if hidden_hooks[0]["kind"] == "telegram" else "webhook")
+                           + f" address at runtime ({masked(hidden_hooks[0]['value'])})")
+    if hidden_other:  # could come from a config file - worth a look, not a verdict
+        notes.append(f"assembled addresses at runtime that are not in its code ({', '.join(masked(d['value']) for d in hidden_other[:2])})")
     if anti["evasive"]:
         reasons_sus.append(f"checks whether it runs in a VM/sandbox ({len(check_names)} checks: " + ", ".join(check_names[:6]) + ")")
     if miner_threads and not any("crypto miner" in r for r in reasons_bad):
@@ -1210,7 +1319,7 @@ def build_report(jar: Path, work: Path, canaries: dict[str, str], seconds: int, 
         "tlsErrors": tls_errors, "observerErrors": errors[:10], "timeline": timeline[:300],
         "notes": notes[:10], "antiAnalysis": anti, "checks": checks[:60],
         "reflection": sorted(reflection, key=lambda r: not r["sensitive"])[:60], "threads": threads[:40],
-        "cpu": cpu[:20], "natives": natives[:20],
+        "cpu": cpu[:20], "natives": natives[:20], "decoded": decoded[:100],
         "spread": {"infected": infected[:20], "droppedJars": dropped_jars[:20], "autostart": persist_cmds[:10],
                    "programs": exe_drops[:20], "libraries": lib_drops[:20]},
         "network": {"userAgents": [{"agent": ua, "hosts": sorted(h)[:5]} for ua, h in list(agents.items())[:15]],
@@ -1226,6 +1335,8 @@ def build_report(jar: Path, work: Path, canaries: dict[str, str], seconds: int, 
                  "observedSeconds": status.get("observeSeconds"), "ranSeconds": status.get("ranSeconds"),
                  "crash": crash, "crashDetails": details, "gl": status.get("gl", ""),
                  "backend": status.get("backend", ""), "exitCode": status.get("exitCode"),
+                 "player": {"actions": status.get("playerActions", 0), "chat": status.get("chatLines", 0),
+                            "login": bool(status.get("chatLogin"))},
                  "runner": runner},
     }
 
@@ -1341,7 +1452,7 @@ BAIT_FILES = {"session token": [], "Discord token": ["Discord token store"],
               "launcher refresh token": ["Minecraft launcher accounts"], "wallet seed": ["seed phrase file", "crypto wallet"],
               "browser cookie": ["browser cookies"], "credit card": ["browser autofill / cards"],
               "wallet private key": ["wallet extension", "crypto wallet"], "seed phrase picture": ["pictures / screenshots"],
-              "Steam login": ["Steam login"]}
+              "Steam login": ["Steam login"], "typed /login password": []}
 _SENT_CACHE: dict[str, tuple[int, dict[str, list]]] = {}
 
 

@@ -123,6 +123,26 @@ Options in `/etc/antirat-sandbox.env` (restart the service after changes):
 | `SANDBOX_WINDOWS` | `1` | mods see a Windows profile (see below) |
 | `SANDBOX_WORLD` | `1` | join the prepared world instead of staying on the title screen |
 | `SANDBOX_STATE_DIR` | `/var/lib/antirat-sandbox` | history database and kept jars |
+| `SANDBOX_RETRY` | `1` | a run that failed because of the sandbox (Docker, boot timeout) is tried once more |
+| `SANDBOX_SECOND_RUN` | `1` | nothing found but signs of waiting/hiding: a second run with the clock +35 days and the other join mode (singleplayer/server) |
+| `SANDBOX_EARLY_STOP` | `1` | stop a run as soon as a fake secret was sent out (the verdict cannot change any more) |
+| `SANDBOX_OFFICIAL_CHECK` | `1` | compare the jar with the official file on Modrinth (SHA-1) / CurseForge (fingerprint); added or changed classes are reported |
+| `CURSEFORGE_API_KEY` | – | optional, enables the CurseForge part of the official-file check |
+| `SANDBOX_AUTO_BUILD` | `0` | `1`: the weekly version check builds the image of a new Minecraft release by itself |
+
+**Timers** (set up by `install-host.sh`): the test suite runs every night, a database backup (the last 7 are kept)
+and an isolation self-test (a container on a sandbox network tries to reach the internet and the host - every try
+must fail) every day, and a check for new Minecraft releases every week. Results are in the dashboard overview
+(*Maintenance*). Run by hand: `sudo -u antirat-sandbox /opt/antirat/venv/bin/python -m sandbox.maintenance all`
+in `/opt/antirat/discord-bot` (with the variables from `/etc/antirat-sandbox.env`), or
+`sudo systemctl start antirat-sandbox-daily`.
+
+**Alarms**: the bot checks the worker every 30 minutes and writes to `ALERT_CHANNEL_ID` (or sends a DM to every
+dashboard admin) when the test suite fails, a maintenance step fails, the isolation test finds a way out, the disk is
+over 90 % full, a new Minecraft version has no image yet, or the sandbox/scanner stops working.
+
+**Only Fabric (and Quilt) mods are run.** Forge/NeoForge mods get a clear "not run" result; the static scan
+still applies to them.
 
 ### How the sandbox gets rats to act
 
@@ -145,6 +165,14 @@ Rats try not to be seen. The sandbox counters the usual tricks:
     process list, mouse, disk/RAM size, ...). Normal mods asking for CPU cores or RAM stay below the threshold;
   - **static camouflage** (no execution): packages imitating Fabric/Minecraft (`net.fabric.*`), Minecraft classes
     shipped by the mod, known obfuscators, odd/random class names, miner strings, programs hidden in the jar.
+* **A player at the keyboard.** Mouse, WASD, jumping, hotbar, inventory, third-person view, chat lines and a few
+  commands, and once a `/login <password>` like on a cracked server - that password is a decoy of its own, so a
+  chat/command logger that sends it away is caught.
+* **Strings that only exist at runtime.** Addresses that a mod decrypts or assembles while it runs (XOR,
+  Base64, string concatenation) are recorded. A webhook or Telegram bot address that is not in the jar as plain text
+  is a finding of its own; the dashboard lists every decoded address.
+* **Code families.** Every malicious/suspicious run stores a fingerprint of the code; a renamed or repacked copy of a
+  known rat is recognised by the share of identical code.
 * **Time bombs are skipped.** Long `Thread.sleep`, `TimeUnit.sleep`, scheduler and `Timer` delays in mod code are cut
   to one second, and the mod's clock (`currentTimeMillis`, `nanoTime`) jumps forward by the skipped time - a rat that
   waits ten minutes acts after a second. Long waits are reported themselves.
@@ -265,12 +293,19 @@ What it shows:
   techniques and files (click to filter the history), the last test-suite result, the host's CPU/memory/disk,
   images and queue; browser notifications when a run finds a rat (while a dashboard tab is open).
 * **History filters**: text, verdict, contacted host, technique and date range. Works on phones too.
+* **Report extras**: official-file comparison, code family, second run / retry, decoded addresses, a text for
+  reporting the webhook to Discord or Telegram, IOC export including decoded values.
 
 ```
 DASHBOARD_ENABLED=true
 DASHBOARD_ADMINS=123456789012345678        # your Discord user ID (empty = bot owner)
 DASHBOARD_URL=https://dash.example.com     # where you open it
+DASHBOARD_MODERATORS=                      # optional: may look and re-run, not cancel/clear cache/see the audit log
+DASHBOARD_PUBLIC_REPORTS=false             # true: read-only result page /r/<sha256>, linked from the bot's result
 ```
+
+The public result page shows the verdict, findings and contacted hosts of a file - never who sent it, from which
+server, or the decoy values; webhook tokens are masked. It is off by default.
 
 Sign in by running `/dashboard` in your server: the bot answers (only visible to you) with a link that works once
 and for two minutes. Security:
@@ -297,6 +332,8 @@ sandbox/orchestrator.py one sandbox run (Docker) and the analysis, also usable a
 sandbox/service.py      parallel runs, result cache, history database, live view, dashboard statistics
 sandbox/staticscan.py   static camouflage scan of a jar (no execution)
 sandbox/testsuite.py    runs the harmless test rats through the worker (sandbox/test-rats)
+sandbox/official.py     comparison with the official file on Modrinth / CurseForge
+sandbox/maintenance.py  backups, isolation self-test, Minecraft version check (systemd timers)
 sandbox/worker.py       HTTP service on the host for the bot inside Pelican
 sandbox/runner/selftest observer self-test, run while the image is built
 tests/                  python -m unittest discover -s tests

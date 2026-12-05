@@ -8,7 +8,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from .. import embeds, layout
+from .. import embeds, i18n, layout
 from ..theme import FALLBACK, GREEN, YELLOW, e
 from ..views import HelpTicketView, RolesView, VerifyView, link_view
 
@@ -304,6 +304,18 @@ class Setup(commands.Cog):
                         warnings.append(f"Pin in {channel.mention}: {ex.text}")
             done += 1
         report.append(f"{e('safe')} Panels: {done} posted or refreshed")
+
+    @app_commands.command(name="language", description="Language of scan and sandbox results in this server")
+    @app_commands.describe(language="English or Deutsch")
+    @app_commands.choices(language=[app_commands.Choice(name=v, value=k) for k, v in i18n.LANGS.items()])
+    @app_commands.default_permissions(manage_guild=True)
+    @app_commands.guild_only()
+    async def language_cmd(self, interaction: discord.Interaction, language: app_commands.Choice[str]) -> None:
+        assert interaction.guild is not None
+        self.bot.store.set("guilds", str(interaction.guild.id), "lang", value=language.value)
+        text = ("Scan- und Sandbox-Ergebnisse kommen jetzt auf Deutsch." if language.value == "de"
+                else "Scan and sandbox results are now in English.")
+        await interaction.response.send_message(f"{e('safe')} {text}", ephemeral=True)
 
 
 async def setup(bot: "AntiRatBot") -> None:

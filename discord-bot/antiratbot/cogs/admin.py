@@ -26,10 +26,10 @@ class Admin(commands.Cog):
             await interaction.response.send_message(f"{e('warn')} The dashboard is not enabled on this bot "
                                                     f"(`DASHBOARD_ENABLED=true` in the bot's .env).", ephemeral=True)
             return
-        if not d.is_admin(interaction.user):
+        if d.role_of(interaction.user) is None:
             d.audit(str(interaction.user), "denied /dashboard", f"user id {interaction.user.id}")
             await interaction.response.send_message(f"{e('lock')} Only dashboard admins can open it "
-                                                    f"(`DASHBOARD_ADMINS`, default: the bot owner).", ephemeral=True)
+                                                    f"(`DASHBOARD_ADMINS` / `DASHBOARD_MODERATORS`, default: the bot owner).", ephemeral=True)
             return
         url = d.create_login(interaction.user)
         em = discord.Embed(colour=GREY, title=f"{e('lock')}  Admin dashboard",

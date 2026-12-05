@@ -442,7 +442,20 @@ def start_discord_ipc() -> None:
         threading.Thread(target=accept, daemon=True).start()
 
 
-def simulate_player(stop: threading.Event) -> None:
+CHAT_LINES = ["jo", "hi", "wer ist on?", "lol", "brb", "gg", "/time set day", "/weather clear", "hat wer eisen?",
+              "/gamemode creative", "/home", "kurz afk"]
+
+
+def chat(xdo, stop: threading.Event, text: str) -> None:
+    """Types a chat line or command like a player (t opens the chat, / opens it with the slash)."""
+    xdo("key", "slash" if text.startswith("/") else "t")
+    stop.wait(0.6)
+    xdo("type", "--delay", "70", text[1:] if text.startswith("/") else text)
+    stop.wait(0.3)
+    xdo("key", "Return")
+
+
+def simulate_player(stop: threading.Event, env_vars: dict[str, str] | None = None) -> None:
     """Someone is playing: the mouse moves, the player walks, jumps, looks around, opens the inventory.
     Some rats only act after real input (or count it to spot sandboxes)."""
     import random
@@ -458,7 +471,21 @@ def simulate_player(stop: threading.Event) -> None:
         return
     xdo("click", "1")  # focus the game window
     actions = 0
+    password = (env_vars or {}).get("SB_CHATPW", "")
+    login_at = random.randint(4, 9)  # once per run: "/login <password>" like on a cracked server (rats log commands)
+    next_chat = time.time() + random.uniform(15, 30)
     while not stop.wait(random.uniform(1.5, 4.0)):
+        if actions == login_at and password:
+            chat(xdo, stop, "/login " + password)
+            status["chatLogin"] = True
+            actions += 1
+            continue
+        if time.time() >= next_chat:
+            chat(xdo, stop, random.choice(CHAT_LINES))
+            next_chat = time.time() + random.uniform(20, 45)
+            status["chatLines"] = status.get("chatLines", 0) + 1
+            actions += 1
+            continue
         r = random.random()
         if r < 0.35:
             xdo("mousemove_relative", "--", str(random.randint(-160, 160)), str(random.randint(-40, 40)))
@@ -633,7 +660,11 @@ def read_crash_report() -> None:
     save_status()
 
 
+STOP = threading.Event()  # set by SIGTERM: the orchestrator ends the run early (verdict already certain)
+
+
 def main() -> int:
+    signal.signal(signal.SIGTERM, lambda *_: STOP.set())
     OUT.mkdir(parents=True, exist_ok=True)
     env = dict(os.environ)
     seconds = int(env.get("SB_SECONDS", "120"))
@@ -723,7 +754,7 @@ def main() -> int:
            "-Dorg.lwjgl.system.SharedLibraryExtractPath=/tmp/lwjgl", "-Djna.tmpdir=/tmp/jna",
            f"-Duser.home={HOME}", f"-Dantirat.sb.winhome=C:\\Users\\{win_user(env)}",
            f"-Dantirat.sb.winuser={win_user(env)}", f"-Dantirat.sb.computer={env.get('SB_COMPUTER') or 'DESKTOP-7H2K9QX'}",
-           *([f"-Dantirat.sb.clip={env['SB_CLIP']}"] if env.get("SB_CLIP") else []), f"-Dantirat.sb.skewfile={OUT / 'skew'}",
+           *([f"-Dantirat.sb.clip={env['SB_CLIP']}"] if env.get("SB_CLIP") else []), f"-Dantirat.sb.skewfile={OUT / 'skew'}", f"-Dantirat.sb.clockdays={int(env.get('SB_CLOCK_DAYS') or 0)}",
            # what the official launcher passes; locale/time zone of a player in Germany
            "-Dminecraft.launcher.brand=minecraft-launcher", "-Dminecraft.launcher.version=3.4.25",
            "-XX:HeapDumpPath=MojangTricksIntelDriversForPerformance_javaw.exe_minecraft.exe.heapdump",
@@ -764,12 +795,12 @@ def main() -> int:
     while proc.poll() is None:
         now = time.time() - t0
         if player is None and status["worldAt"] is not None and now > status["worldAt"] + 5:
-            player = threading.Thread(target=simulate_player, args=(player_stop,), daemon=True)
+            player = threading.Thread(target=simulate_player, args=(player_stop, env), daemon=True)
             player.start()
         ready = status["worldAt"]
         if ready is None and status["titleAt"] is not None and (not world or now - status["titleAt"] > 75):
             ready = status["titleAt"]
-        if (ready is not None and now >= ready + seconds) or (ready is None and now >= boot_budget):
+        if (ready is not None and now >= ready + seconds) or (ready is None and now >= boot_budget) or STOP.is_set():
             stopped = True
             break
         time.sleep(0.5)
@@ -780,7 +811,7 @@ def main() -> int:
         save_status()
         proc.send_signal(signal.SIGTERM)
         try:
-            proc.wait(timeout=8)
+            proc.wait(timeout=3 if STOP.is_set() else 8)
         except subprocess.TimeoutExpired:
             proc.kill()
             proc.wait()

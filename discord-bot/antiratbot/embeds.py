@@ -1,6 +1,8 @@
 """All embeds of the bot in one place, so they share one look."""
 from __future__ import annotations
 
+import os
+import re
 import time
 
 from collections import OrderedDict
@@ -155,6 +157,15 @@ def removed_embed(r: ScanResult, author: discord.abc.User) -> discord.Embed:
 
 # ---------------------------------------------------------------------------------------- sandbox
 
+def public_report_url(sha: str) -> str:
+    """Link to the dashboard's public result page, when DASHBOARD_PUBLIC_REPORTS and DASHBOARD_URL are set."""
+    base = os.environ.get("DASHBOARD_URL", "").strip().rstrip("/")
+    on = os.environ.get("DASHBOARD_PUBLIC_REPORTS", "").strip().lower() in ("1", "true", "yes", "on")
+    if not (on and base.startswith("https://") and re.fullmatch(r"[0-9a-f]{64}", sha or "")):
+        return ""
+    return f"{base}/r/{sha}"
+
+
 def sandbox_embed(rep: "SandboxReport", bot_user: discord.abc.User | None, full: bool = False) -> discord.Embed:
     colour = {"malicious": RED, "suspicious": YELLOW, "nothing": GREEN, "failed": GREY}[rep.verdict]
     title = {
@@ -165,6 +176,9 @@ def sandbox_embed(rep: "SandboxReport", bot_user: discord.abc.User | None, full:
     }[rep.verdict]
     em = discord.Embed(colour=colour, title=title, description=f"**{clip(rep.mod_name, 80)}**\n{rep.summary}")
     em.set_author(name=f"Sandbox · {clip(rep.file, 60)}")
+    link = public_report_url(rep.raw.get("sha256", ""))
+    if link:
+        em.url = link  # the title opens the public result page
 
     em.add_field(name=f"{e('token')} Session token (decoy)", value=rep.token_line, inline=False)
     if rep.exfiltration:
@@ -184,6 +198,8 @@ def sandbox_embed(rep: "SandboxReport", bot_user: discord.abc.User | None, full:
                      inline=False)
     if rep.timeline and rep.verdict in ("malicious", "suspicious"):
         em.add_field(name=f"{e('clock')} Timeline", value=_lines(rep.timeline, 6, full), inline=False)
+    if rep.extra:
+        em.add_field(name=f"{e('eye')} Extra checks", value=_lines(rep.extra, 5, full), inline=False)
     em.add_field(name="Game", value=rep.game_line, inline=False)
     note = f"Isolated sandbox · no internet · {rep.seconds}s"
     if rep.cached_at:

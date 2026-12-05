@@ -46,6 +46,7 @@ class SandboxReport:
     persistence: list[str] = field(default_factory=list)
     probes: list[str] = field(default_factory=list)
     timeline: list[str] = field(default_factory=list)
+    extra: list[str] = field(default_factory=list)
     cached_at: float | None = None
     raw: dict[str, Any] = field(default_factory=dict)
 
@@ -128,16 +129,51 @@ class SandboxReport:
             game_line = label + "\n" + "\n".join(code(x[:140]) for x in g["crashDetails"][:4])
             if g.get("gl"):
                 game_line += f"\n-# Graphics: {g['gl'][:120]}" + (f" · backend {g['backend']}" if g.get("backend") else "")
-        if g.get("unsupportedVersion"):
+        if g.get("unsupportedLoader"):
+            game_line = f"Not started - {g['unsupportedLoader']} mods can't run in this sandbox (Fabric only)"
+        elif g.get("unsupportedVersion"):
             game_line = f"Not started - the mod is built for Minecraft {code(g['unsupportedVersion'])}"
         elif d.get("minecraft"):
             game_line = f"Minecraft {d['minecraft']} · " + game_line
         game_line += dep_note
+        extra = extra_lines(d)
         return SandboxReport(
             file=d.get("file", "?"), mod_name=d.get("modName") or d.get("file", "?"), verdict=d.get("verdict", "failed"),
             summary=d.get("summary", ""), seconds=int(d.get("seconds", 0)), token_line=token_line, game_line=game_line,
             exfiltration=exfil, hosts=hosts, sensitive_files=files, processes=procs, persistence=persist,
-            probes=probes, timeline=timeline, cached_at=(d.get("cached") or {}).get("at"), raw=d)
+            probes=probes, timeline=timeline, extra=extra, cached_at=(d.get("cached") or {}).get("at"), raw=d)
+
+
+def extra_lines(d: dict[str, Any]) -> list[str]:
+    """Official-file match, code family, second run and runtime-decoded addresses (one line each)."""
+    out = []
+    off = d.get("official") or {}
+    if off:
+        name = f"{off.get('project', '?')} {off.get('version', '')}".strip()
+        link = f"[{name}]({off['url']})" if str(off.get("url", "")).startswith("https://") else name
+        c = (off.get("diff") or {}).get("counts") or {}
+        if off.get("exact"):
+            out.append(f"Identical to the official file of {link} ({off.get('source')})")
+        elif c.get("added") or c.get("changed"):
+            out.append(f"**Differs from official** {link}: {c.get('added', 0)} added, {c.get('changed', 0)} changed classes")
+        else:
+            out.append(f"Same classes as the official {link}")
+    fam = d.get("family") or {}
+    if fam:
+        out.append(f"Shares **{int(fam.get('similarity', 0) * 100)}%** of its code with {code(str(fam.get('file', '?'))[:60])} "
+                   f"({fam.get('verdict', '?')})")
+    hidden = [x for x in d.get("decoded") or [] if x.get("hidden")]
+    if hidden:
+        out.append(f"Decrypted {len(hidden)} hidden address(es) at runtime: " +
+                   ", ".join(code(str(x.get("host") or x.get("value", "?"))[:50]) for x in hidden[:3]))
+    for key, label in (("secondRun", "Second run"), ("firstRun", "First run")):
+        if d.get(key):
+            out.append(f"{label} ({d[key].get('variant', '')}): {d[key].get('verdict', '?')}")
+    if d.get("retried"):
+        out.append("Restarted once after a sandbox problem")
+    if ((d.get("game") or {}).get("runner") or {}).get("stoppedEarly"):
+        out.append("Stopped early - the verdict was already clear")
+    return out
 
 
 def _path(p: str | None) -> str:

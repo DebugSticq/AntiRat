@@ -5,6 +5,7 @@
   "clipper": {"verdict": "malicious", "summary": ["clipper"]},
   "dpapi-decryptor": {"verdict": "malicious", "summary": ["DPAPI", "fake Discord token"]},
   "evasive": {"verdict": "suspicious", "summary": ["VM/sandbox"]},
+  "hidden-webhook": {"verdict": "suspicious", "summary": ["hidden webhook"]},
   "miner": {"verdict": "malicious", "summary": ["mining pool"]},
   "obfuscated": {"verdict": "malicious", "summary": ["fake Discord token"]},
   "picture-thief": {"verdict": "malicious", "summary": ["seed phrase picture"]},

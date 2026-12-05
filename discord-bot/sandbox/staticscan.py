@@ -42,6 +42,7 @@ OBFUSCATORS = {
 MINER = re.compile(r"(stratum\+(tcp|ssl|tls)://|xmrig|randomx|cryptonight|mining\.(subscribe|authorize|submit)|"
                    r"--donate-level|nicehash|moneroocean|supportxmr|c3pool|unmineable|nanopool|2miners|hashvault|"
                    r"herominers|minexmr|ethermine)", re.I)
+URLISH = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}:\d{2,5}\b|\b\d{8,10}:[A-Za-z0-9_-]{35}\b")
 RESERVED = {"con", "aux", "nul", "prn", *(f"com{i}" for i in range(1, 10)), *(f"lpt{i}" for i in range(1, 10))}
 KEYWORDS = {"if", "do", "for", "int", "new", "try", "case", "else", "enum", "goto", "void", "byte", "char", "long",
             "this", "null", "true", "false", "class", "while", "break", "const", "final", "super", "throw", "static"}
@@ -170,6 +171,7 @@ def scan(jar: Path) -> dict[str, Any]:
     names: list[str] = []
     obf: set[str] = set()
     miner: set[str] = set()
+    urls: set[str] = set()
     with z:
         infos = z.infolist()
         try:
@@ -208,6 +210,8 @@ def scan(jar: Path) -> dict[str, Any]:
                     continue
                 total += len(data)
                 for const in _utf8_constants(data):
+                    if ("://" in const or URLISH.search(const)) and len(urls) < 400:
+                        urls.add(const[:400])
                     if len(const) > 3:
                         for label, rx in OBFUSCATORS.items():
                             if label not in obf and rx.search(const):
@@ -246,6 +250,7 @@ def scan(jar: Path) -> dict[str, Any]:
     res["mimicry"] = res["mimicry"][:15]
     res["frameworkPackages"] = res["frameworkPackages"][:15]
     res["modId"] = mod_id
+    res["urls"] = sorted(urls)[:400]
     return res
 
 
@@ -274,3 +279,110 @@ def findings(s: dict[str, Any]) -> tuple[list[str], list[str]]:
     if rnd.get("ratio", 0) >= 0.5:
         notes.append(f"{int(rnd['ratio'] * 100)}% of the class names look randomly generated")
     return sus, notes
+
+
+# ------------------------------------------------------------------------------------- code fingerprint (families)
+LIBRARY_PREFIXES = ("com/google/", "org/apache/", "kotlin/", "kotlinx/", "okhttp3/", "okio/", "org/json/", "org/slf4j/",
+                    "net/fabricmc/", "org/spongepowered/", "org/objectweb/", "it/unimi/", "io/netty/", "org/lwjgl/",
+                    "com/fasterxml/", "org/yaml/", "javax/", "org/jetbrains/", "me/shedaniel/", "dev/isxander/",
+                    "com/terraformersmc/", "io/github/prospector/", "org/intellij/", "com/electronwill/", "org/ow2/",
+                    "META-INF/")
+EXTERNAL = ("java/", "javax/", "sun/", "com/sun/", "jdk/", "net/minecraft/", "com/mojang/", "com/sun/jna/",
+            "okhttp3/", "org/apache/http")
+
+
+def _constant_pool(data: bytes) -> list[Any]:
+    """Constant pool as a list (index = constant index): ('utf8', s) / ('class', i) / ('str', i) / ('ref', cls, nat) /
+    ('nat', name, desc) / None. Empty on anything malformed."""
+    if len(data) < 10 or data[:4] != b"\xca\xfe\xba\xbe":
+        return []
+    try:
+        count = struct.unpack(">H", data[8:10])[0]
+        pool: list[Any] = [None] * count
+        i, pos = 1, 10
+        while i < count:
+            tag = data[pos]
+            if tag == 1:
+                n = struct.unpack(">H", data[pos + 1:pos + 3])[0]
+                pool[i] = ("utf8", data[pos + 3:pos + 3 + n].decode("utf-8", "replace"))
+                pos += 3 + n
+            elif tag == 7:
+                pool[i] = ("class", struct.unpack(">H", data[pos + 1:pos + 3])[0])
+                pos += 3
+            elif tag == 8:
+                pool[i] = ("str", struct.unpack(">H", data[pos + 1:pos + 3])[0])
+                pos += 3
+            elif tag in (9, 10, 11):
+                pool[i] = ("ref",) + struct.unpack(">HH", data[pos + 1:pos + 5])
+                pos += 5
+            elif tag == 12:
+                pool[i] = ("nat",) + struct.unpack(">HH", data[pos + 1:pos + 5])
+                pos += 5
+            elif tag in (3, 4, 17, 18):
+                pos += 5
+            elif tag in (5, 6):
+                pos += 9
+                i += 1
+            elif tag in (16, 19, 20):
+                pos += 3
+            elif tag == 15:
+                pos += 4
+            else:
+                return []
+            i += 1
+        return pool
+    except (IndexError, struct.error):
+        return []
+
+
+def _class_features(data: bytes) -> set[str]:
+    pool = _constant_pool(data)
+    utf = lambda i: pool[i][1] if 0 < i < len(pool) and pool[i] and pool[i][0] == "utf8" else ""
+    out: set[str] = set()
+    for e in pool:
+        if not e:
+            continue
+        if e[0] == "ref":
+            cls_e = pool[e[1]] if 0 < e[1] < len(pool) else None
+            nat = pool[e[2]] if 0 < e[2] < len(pool) else None
+            owner = utf(cls_e[1]) if cls_e and cls_e[0] == "class" else ""
+            if nat and nat[0] == "nat" and owner.startswith(EXTERNAL):
+                out.add("api:" + owner + "." + utf(nat[1]))
+        elif e[0] == "str":
+            s = utf(e[1])
+            if 6 <= len(s) <= 160 and not s.isdigit():
+                out.add("str:" + s)
+    return out
+
+
+def fingerprint(jar: Path, limit: int = 6000) -> list[str]:
+    """Renaming/repacking-resistant features of the mod's own code (shaded libraries excluded), as short hashes."""
+    feats: set[str] = set()
+    total = 0
+    try:
+        with zipfile.ZipFile(jar) as z:
+            for info in z.infolist():
+                n = info.filename
+                if not n.endswith(".class") or n.startswith(LIBRARY_PREFIXES) or info.file_size > MAX_CLASS_BYTES:
+                    continue
+                total += info.file_size
+                if total > MAX_TOTAL:
+                    break
+                try:
+                    feats |= _class_features(z.read(info))
+                except Exception:
+                    continue
+                if len(feats) > limit * 3:
+                    break
+    except (OSError, zipfile.BadZipFile, ValueError):
+        return []
+    import hashlib
+    return sorted({hashlib.sha1(f.encode()).hexdigest()[:10] for f in feats})[:limit]
+
+
+def similarity(a: list[str] | set[str], b: list[str] | set[str]) -> float:
+    """Overlap of two fingerprints: |A∩B| / |A∪B| (Jaccard)."""
+    sa, sb = set(a), set(b)
+    if not sa or not sb:
+        return 0.0
+    return len(sa & sb) / len(sa | sb)

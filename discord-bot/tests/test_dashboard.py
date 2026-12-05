@@ -1,6 +1,7 @@
 """Security and API tests for the admin dashboard (no Discord connection needed)."""
 from __future__ import annotations
 
+import os
 import re
 import sys
 import tempfile
@@ -8,6 +9,7 @@ import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 from aiohttp.test_utils import TestClient, TestServer
 
@@ -251,6 +253,46 @@ class DashboardTest(unittest.IsolatedAsyncioTestCase):
                 self.assertIn(part, set_cookie)
             self.assertNotIn("Domain", set_cookie)
             self.assertIn("max-age", r.headers["Strict-Transport-Security"])
+
+    async def test_moderator_role(self):
+        with mock.patch.dict(os.environ, {"DASHBOARD_MODERATORS": "7"}):
+            self.assertEqual(self.d.role_of(User(7, "mod")), "moderator")
+            self.assertIsNone(self.d.role_of(User(8, "nobody")))
+            _, me = await self.login(7, "mod#1")
+            self.assertEqual(me["role"], "moderator")
+            h = {"Origin": self.origin, "X-CSRF-Token": me["csrf"]}
+            self.assertEqual((await self.client.get("/api/history")).status, 200)
+            self.assertEqual((await self.client.post("/api/rerun", json={"id": "r1"}, headers=h)).status, 200)
+            for path, body in (("/api/forget", {"sha": "a" * 64}), ("/api/queue/cancel", {"id": "job1"}),
+                               ("/api/sessions/revoke", {"id": "x" * 16})):
+                self.assertEqual((await self.client.post(path, json=body, headers=h)).status, 403, path)
+            self.assertEqual((await self.client.get("/api/audit")).status, 403)
+        # removed from the setting: the session stops working at once
+        self.assertEqual((await self.client.get("/api/me")).status, 401)
+
+    async def test_public_report_page(self):
+        sha = "ab" * 32
+        self.assertEqual((await self.client.get(f"/r/{sha}")).status, 404)  # off by default
+
+        async def history_list(limit, offset, q, verdict, *a):
+            return {"total": 1, "items": [{"id": "p1", "sha256": sha}]}
+
+        async def report(run_id):
+            return {"id": run_id, "sha256": sha, "started": time.time(), "requester": {"user": "secret-user"},
+                    "report": {"verdict": "malicious", "modName": "<b>x</b>", "summary": "sent the decoy session token",
+                               "reasons": [{"level": "bad", "text": "sent to discord.com/api/webhooks/123/SECRETTOKEN"}],
+                               "http": [{"host": "discord.com"}], "canariesSent": [{"what": "Discord token", "value": "zzz"}]}}
+        self.bot.sandbox.history_list, self.bot.sandbox.report = history_list, report
+        with mock.patch.dict(os.environ, {"DASHBOARD_PUBLIC_REPORTS": "true"}):
+            r = await self.client.get(f"/r/{sha}")
+            self.assertEqual(r.status, 200)
+            text = await r.text()
+            self.assertIn("Malicious behaviour observed", text)
+            self.assertIn("discord.com", text)
+            self.assertNotIn("SECRETTOKEN", text)
+            self.assertNotIn("secret-user", text)
+            self.assertNotIn("<b>x</b>", text)
+            self.assertEqual((await self.client.get("/r/not-a-hash")).status, 404)
 
     async def test_frontend_never_uses_innerhtml(self):
         js = (Path(__file__).resolve().parent.parent / "antiratbot" / "dashboard" / "static" / "app.js").read_text()

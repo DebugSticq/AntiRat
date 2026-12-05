@@ -12,7 +12,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 
-from .. import embeds
+from .. import embeds, i18n
 from ..antirat import ScanResult, sha256_file
 from ..sandbox import Job, SandboxReport
 from ..theme import RED, e
@@ -108,7 +108,9 @@ class Scan(commands.Cog):
         return r.blocklisted or r.score >= r.threshold * 2
 
     def wants_sandbox(self, r: ScanResult) -> bool:
-        return (self.bot.sandbox.enabled and self.bot.cfg.sandbox_auto and not r.blocklisted
+        # the exact file published on Modrinth: no automatic run (still possible with /sandbox or the button)
+        official = r.modrinth == "verified" and os.environ.get("SANDBOX_SKIP_OFFICIAL", "1") == "1"
+        return (self.bot.sandbox.enabled and self.bot.cfg.sandbox_auto and not r.blocklisted and not official
                 and r.verdict == "suspicious" and r.loader in ("fabric", "quilt", ""))
 
     # --------------------------------------------------------------------------------- commands
@@ -128,7 +130,8 @@ class Scan(commands.Cog):
         auto = self.wants_sandbox(result) and not private  # private results can't receive a late report
         note = f"{e('queue')} Queued automatically - the report follows below." if auto else ""
         msg = await interaction.followup.send(
-            embed=embeds.scan_embed(result, interaction.user, self.bot.user, note),
+            embed=i18n.localize(embeds.scan_embed(result, interaction.user, self.bot.user, note),
+                                i18n.lang_of(self.bot, interaction.guild)),
             view=scan_view(result.sha256, self.bot.sandbox.enabled and not auto,
                            community=self.bot.community_link(interaction.guild)), ephemeral=private, wait=True)
         if auto:
@@ -235,6 +238,8 @@ class Scan(commands.Cog):
         bot = self.bot
         ch = await self._channel(job)
         em = embeds.scan_error_embed(job.display, f"Sandbox failed: {error}") if rep is None else embeds.sandbox_embed(rep, bot.user)
+        guild = bot.get_guild(job.guild_id) if job.guild_id else None
+        em = i18n.localize(em, i18n.lang_of(bot, guild))
         content = f"<@{job.user_id}>" if rep is not None and rep.verdict == "malicious" else None
         if ch is not None:
             try:
@@ -284,7 +289,8 @@ class Scan(commands.Cog):
                 continue  # elsewhere only intervene if needed
             auto = self.wants_sandbox(result)
             note = f"{e('queue')} Queued automatically - the report follows below." if auto else ""
-            em = embeds.scan_embed(result, message.author, self.bot.user, note)
+            em = i18n.localize(embeds.scan_embed(result, message.author, self.bot.user, note),
+                               i18n.lang_of(self.bot, message.guild))
             view = scan_view(result.sha256, self.bot.sandbox.enabled and not auto,
                              community=self.bot.community_link(message.guild))
             if removed:

@@ -33,8 +33,12 @@ RATS = HERE / "test-rats"
 def load_env(path: str) -> dict[str, str]:
     env: dict[str, str] = {}
     p = Path(path)
-    if p.is_file():
-        for raw in p.read_text().splitlines():
+    try:
+        text = p.read_text() if p.is_file() else ""
+    except OSError:  # not root: the systemd timer passes the settings as environment variables instead
+        text = ""
+    if text:
+        for raw in text.splitlines():
             line = raw.strip()
             if line and not line.startswith("#") and "=" in line:
                 k, _, v = line.partition("=")

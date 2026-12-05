@@ -10,9 +10,12 @@ import base64
 import gzip
 import hashlib
 import hmac
+import io
 import json
+import zipfile
 import os
 import re
+import sqlite3
 import sys
 import tempfile
 import threading
@@ -25,7 +28,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from sandbox import orchestrator, service, worker  # noqa: E402
+from sandbox import orchestrator, staticscan, service, worker  # noqa: E402
 
 CANARIES = {"session token": "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ0ZXN0LXRva2VuLXNhbmRib3gifQ.c2lnbmF0dXJlLXNhbXBsZQ",
             "Discord token": "fake-discord-token-for-tests-only-0123456789",
@@ -327,13 +330,19 @@ class AnalysisTest(unittest.TestCase):
 class FakeRun:
     """Stands in for orchestrator.run_sandbox."""
 
-    def __init__(self, verdict="nothing", block: threading.Event | None = None):
+    def __init__(self, verdict="nothing", block: threading.Event | None = None, extra=None, verdicts=None):
         self.calls = 0
         self.verdict = verdict
         self.block = block
+        self.extra = extra or {}
+        self.verdicts = list(verdicts or [])
+        self.variants = []
 
-    def __call__(self, jar, *, runtime, seconds, name, run_id, on_progress):
+    def __call__(self, jar, *, runtime, seconds, name, run_id, on_progress, clock_days=0, multiplayer=None):
         self.calls += 1
+        self.variants.append((clock_days, multiplayer, seconds))
+        if self.verdicts:
+            self.verdict = self.verdicts.pop(0)
         work = Path(tempfile.mkdtemp())
         (work / "out").mkdir()
         (work / "log").mkdir()
@@ -342,7 +351,8 @@ class FakeRun:
         if self.block:
             self.block.wait(5)
         return {"file": name, "modName": "Test", "verdict": self.verdict, "summary": "ok", "seconds": 3,
-                "engine": orchestrator.ENGINE, "minecraft": "26.3", "token": {"read": False, "readBy": [], "sent": []}}
+                "engine": orchestrator.ENGINE, "minecraft": "26.3", "token": {"read": False, "readBy": [], "sent": []},
+                **({"game": {"started": False}} if self.verdict == "failed" else {}), **self.extra}
 
 
 class ServiceTest(unittest.TestCase):
@@ -522,6 +532,62 @@ def test_testsuite_check():
     assert len(bad) == 3
 
 
+class RunFlowTest(unittest.TestCase):
+    def setUp(self):
+        self.svc = service.SandboxService(Path(tempfile.mkdtemp()), parallel=1)
+        self._orig = orchestrator.run_sandbox
+
+    def tearDown(self):
+        orchestrator.run_sandbox = self._orig
+
+    def jar(self, name="rat"):
+        b = io.BytesIO()
+        with zipfile.ZipFile(b, "w") as z:
+            z.writestr("fabric.mod.json", json.dumps({"id": name}))
+            z.writestr(f"a/{name}/Main.class", b"\xca\xfe\xba\xbe\x00\x00\x00\x41\x00\x01")
+        return b.getvalue()
+
+    def test_retry_after_boot_failure(self):
+        fake = orchestrator.run_sandbox = FakeRun(verdicts=["failed", "nothing"])
+        r = self.svc.run(self.jar(), "m.jar", fresh=True)
+        self.assertEqual((fake.calls, r["verdict"]), (2, "nothing"))
+        self.assertEqual(r["retried"]["verdict"], "failed")
+
+    def test_no_retry_for_the_mods_own_problem(self):
+        fake = orchestrator.run_sandbox = FakeRun(verdict="failed", extra={"summary": "Fabric could not load the mod (x)"})
+        self.svc.run(self.jar(), "m.jar", fresh=True)
+        self.assertEqual(fake.calls, 1)
+
+    def test_second_run_when_the_mod_hides(self):
+        fake = orchestrator.run_sandbox = FakeRun(verdicts=["nothing", "malicious"],
+                                                  extra={"antiAnalysis": {"evasive": True}, "summary": "s"})
+        r = self.svc.run(self.jar(), "m.jar", fresh=True)
+        self.assertEqual(fake.calls, 2)
+        self.assertEqual(fake.variants[1][:2], (35, True))
+        self.assertEqual(r["verdict"], "malicious")
+        self.assertEqual(r["firstRun"]["verdict"], "nothing")
+        plain = orchestrator.run_sandbox = FakeRun(verdict="nothing")
+        self.svc.run(self.jar("other"), "o.jar", fresh=True)
+        self.assertEqual(plain.calls, 1)  # nothing suspicious about it: one run only
+
+    def test_family_match(self):
+        orchestrator.run_sandbox = FakeRun(verdict="malicious")
+        feats = [f"{i:010x}" for i in range(100)]
+        orig_fp = staticscan.fingerprint
+        try:
+            staticscan.fingerprint = lambda jar: feats
+            self.svc.run(self.jar("a"), "rat-v1.jar", fresh=True)
+            staticscan.fingerprint = lambda jar: feats[:90] + [f"x{i:09x}" for i in range(5)]
+            orchestrator.run_sandbox = FakeRun(verdict="nothing")
+            r = self.svc.run(self.jar("b"), "renamed.jar", fresh=True)
+        finally:
+            staticscan.fingerprint = orig_fp
+        self.assertEqual(r["family"]["file"], "rat-v1.jar")
+        self.assertGreaterEqual(r["family"]["similarity"], 0.8)
+        self.assertEqual(r["verdict"], "suspicious")
+        self.assertIn("shares", r["summary"])
+
+
 class DashboardDataTest(unittest.TestCase):
     def test_stats_filters_and_screen(self):
         svc = service.SandboxService(Path(tempfile.mkdtemp()))
@@ -631,3 +697,82 @@ class StaticScanTest(unittest.TestCase):
                                       "com/example/minimap/HttpConfigScreen.class": cls, "com/example/minimap/mixin/GuiMixin.class": cls,
                                       "com/google/gson/Gson.class": cls, "com/example/minimap/WaypointStore.class": cls}))
         self.assertEqual(staticscan.findings(r), ([], []))
+
+
+class OpsAndExtrasTest(unittest.TestCase):
+    def test_mod_loader(self):
+        d = Path(tempfile.mkdtemp())
+        for name, meta, want in (("f.jar", "fabric.mod.json", "fabric"), ("n.jar", "META-INF/neoforge.mods.toml", "neoforge"),
+                                 ("o.jar", "META-INF/mods.toml", "forge"), ("x.jar", "readme.txt", "unknown")):
+            with zipfile.ZipFile(d / name, "w") as z:
+                z.writestr(meta, "{}")
+            self.assertEqual(orchestrator.mod_loader(d / name), want)
+
+    def test_neoforge_is_not_run(self):
+        d = Path(tempfile.mkdtemp())
+        with zipfile.ZipFile(d / "n.jar", "w") as z:
+            z.writestr("META-INF/neoforge.mods.toml", "modLoader='javafml'")
+        with mock.patch.object(orchestrator, "_docker", side_effect=AssertionError("docker must not be used")):
+            rep = orchestrator.run_sandbox(d / "n.jar")
+        self.assertEqual(rep["verdict"], "failed")
+        self.assertEqual(rep["game"]["unsupportedLoader"], "NeoForge")
+        self.assertFalse(service.boot_failure(rep))  # no pointless retry
+
+    def test_backup_keeps_seven(self):
+        from sandbox import maintenance
+        state = Path(tempfile.mkdtemp())
+        with sqlite3.connect(str(state / "history.db")) as db:
+            db.execute("create table t (x)")
+            db.execute("insert into t values (1)")
+        (state / "backups").mkdir()
+        for i in range(9):
+            (state / "backups" / f"history-2020010{i}.db").write_text("old")
+        with mock.patch.dict(os.environ, {"SANDBOX_STATE_DIR": str(state)}):
+            res = maintenance.backup()
+            maintenance.save("backup", res)
+        self.assertTrue(res["ok"])
+        files = sorted(p.name for p in (state / "backups").glob("history-*.db"))
+        self.assertEqual(len(files), 7)
+        self.assertIn(res["file"], files)
+        with sqlite3.connect(str(state / "backups" / res["file"])) as db:
+            self.assertEqual(db.execute("select x from t").fetchone()[0], 1)
+        self.assertTrue(json.loads((state / "maintenance.json").read_text())["backup"]["ok"])
+
+    def test_alarm_rules(self):
+        from antiratbot.cogs.status import Status
+        st = {"testsuite": {"time": time.time(), "total": 3, "passed": 2,
+                            "results": [{"mod": "clipper", "ok": False, "problems": ["verdict nothing"]}]},
+              "ops": {"egress": {"ok": False, "open": ["internet (1.1.1.1:443)"]}, "backup": {"ok": True},
+                      "mc-check": {"ok": True, "new": "26.4", "built": ["26.3"], "note": "build it"}},
+              "health": {"disk": {"total": 100, "used": 95}}}
+        keys = Status.ops_problems(SimpleNamespace(), st)
+        self.assertTrue(any(k.startswith("suite:") for k in keys))
+        self.assertIn("egress-open", keys)
+        self.assertIn("ops:egress", keys)
+        self.assertIn("mc:26.4", keys)
+        self.assertIn("disk", keys)
+        self.assertEqual(Status.ops_problems(SimpleNamespace(), {"health": {"disk": {"total": 100, "used": 10}}}), {})
+
+    def test_extra_lines_and_german(self):
+        import discord
+        from antiratbot import embeds, i18n
+        from antiratbot.sandbox import SandboxReport
+        rep = SandboxReport.from_json({
+            "verdict": "suspicious", "summary": "x", "sha256": "ab" * 32,
+            "official": {"source": "Modrinth", "exact": False, "project": "Sodium", "version": "1.0",
+                         "url": "https://modrinth.com/mod/sodium", "diff": {"counts": {"added": 2, "changed": 1}}},
+            "family": {"similarity": 0.91, "file": "evil.jar", "verdict": "malicious"},
+            "decoded": [{"hidden": True, "host": "discord.com", "value": "https://discord.com/api/webhooks/1/SECRET"}],
+            "secondRun": {"verdict": "nothing", "variant": "clock +35 days"}, "game": {"runner": {"stoppedEarly": True}}})
+        text = "\n".join(rep.extra)
+        self.assertIn("Differs from official", text)
+        self.assertIn("91%", text)
+        self.assertNotIn("SECRET", text)
+        self.assertIn("Stopped early", text)
+        with mock.patch.dict(os.environ, {"DASHBOARD_URL": "https://dash.example", "DASHBOARD_PUBLIC_REPORTS": "1"}):
+            em = embeds.sandbox_embed(rep, None)
+        self.assertEqual(em.url, "https://dash.example/r/" + "ab" * 32)
+        i18n.localize(em, "de")
+        self.assertIn("Verdächtiges Verhalten", em.title)
+        self.assertTrue(any("Zusatzprüfungen" in f.name for f in em.fields))
+        self.assertIsInstance(em, discord.Embed)

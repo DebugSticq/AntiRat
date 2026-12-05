@@ -101,6 +101,63 @@ systemctl restart antirat-sandbox.service
 if command -v ufw >/dev/null && ufw status | grep -q "Status: active"; then
   ufw allow from "$NETWORK" to "$GATEWAY" port "$(grep -E '^SANDBOX_PORT=' $ENV_FILE | cut -d= -f2)" proto tcp >/dev/null
 fi
+
+echo "==> Timers: nightly test suite, daily backup + egress self-test, weekly Minecraft version check"
+cat > /etc/systemd/system/antirat-sandbox-testsuite.service <<EOF
+[Unit]
+Description=AntiRat sandbox test suite (harmless test mods, checks every verdict)
+After=antirat-sandbox.service
+Requires=antirat-sandbox.service
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 $DEST/sandbox/testsuite.py --seconds 60
+TimeoutStartSec=6h
+Nice=10
+EOF
+cat > /etc/systemd/system/antirat-sandbox-testsuite.timer <<'EOF'
+[Unit]
+Description=Nightly AntiRat sandbox test suite
+[Timer]
+OnCalendar=*-*-* 03:17
+RandomizedDelaySec=20min
+Persistent=true
+[Install]
+WantedBy=timers.target
+EOF
+for step in daily weekly; do
+  if [[ $step == daily ]]; then WHAT="backup egress"; WHEN="*-*-* 02:41"; else WHAT="mc-check"; WHEN="Sun *-*-* 05:23"; fi
+  cat > /etc/systemd/system/antirat-sandbox-$step.service <<EOF
+[Unit]
+Description=AntiRat sandbox maintenance ($WHAT)
+After=docker.service
+Requires=docker.service
+[Service]
+Type=oneshot
+User=antirat-sandbox
+Group=docker
+WorkingDirectory=$DEST
+EnvironmentFile=$ENV_FILE
+ExecStart=/opt/antirat/venv/bin/python -m sandbox.maintenance $WHAT
+TimeoutStartSec=5h
+StateDirectory=antirat-sandbox
+StateDirectoryMode=0700
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+EOF
+  cat > /etc/systemd/system/antirat-sandbox-$step.timer <<EOF
+[Unit]
+Description=AntiRat sandbox maintenance ($step)
+[Timer]
+OnCalendar=$WHEN
+RandomizedDelaySec=15min
+Persistent=true
+[Install]
+WantedBy=timers.target
+EOF
+done
+systemctl daemon-reload
+systemctl enable --now antirat-sandbox-testsuite.timer antirat-sandbox-daily.timer antirat-sandbox-weekly.timer >/dev/null
 sleep 2
 systemctl --no-pager --lines=5 status antirat-sandbox.service || true
 
