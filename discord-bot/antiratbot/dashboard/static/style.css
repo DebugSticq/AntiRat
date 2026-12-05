@@ -297,3 +297,12 @@ code { font-family: var(--mono); background: var(--panel2); padding: 1px 6px; bo
   details > *:not(summary) { display: block; } details.raw { display: none; }
   section, .vpanel { break-inside: avoid; }
 }
+
+/* requests with their content */
+.reqsearch { width: 100%; margin: 6px 0 10px; }
+.reqlist details.req { border: 1px solid var(--line); border-radius: 10px; margin: 6px 0; padding: 6px 10px; background: var(--panel, transparent); }
+.reqlist details.req.bad { border-color: #d6303166; }
+.reqlist details.req summary { cursor: pointer; display: flex; flex-wrap: wrap; gap: 8px; align-items: baseline; list-style: none; }
+.reqlist details.req summary::-webkit-details-marker { display: none; }
+.reqbody { display: grid; gap: 6px; margin-top: 8px; }
+.small { font-size: 12px; }

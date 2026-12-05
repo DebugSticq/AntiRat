@@ -51,7 +51,7 @@ STATIC = Path(__file__).resolve().parent / "static"
 LOGIN_TTL = 120
 IDLE = 2 * 3600
 ABSOLUTE = 12 * 3600
-ADMIN_ONLY = {"/api/audit", "/api/sessions/revoke", "/api/queue/cancel", "/api/forget"}
+ADMIN_ONLY = {"/api/audit", "/api/sessions/revoke", "/api/queue/cancel", "/api/forget", "/api/crawl"}
 PUBLIC_RX = re.compile(r"^[0-9a-f]{64}$")
 CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; "
        "font-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
@@ -68,6 +68,7 @@ class Dashboard:
         self.key = self._load_key()
         self.tokens: dict[str, dict[str, Any]] = {}
         self.sessions: dict[str, dict[str, Any]] = {}
+        self.crawls: dict[str, dict[str, Any]] = {}  # site map jobs (in memory)
         self.failures: dict[str, deque[float]] = defaultdict(deque)
         self.owners: set[int] = set()
         self.runner: web.AppRunner | None = None
@@ -192,7 +193,9 @@ class Dashboard:
                ("GET", "/api/scans", self.api_scans), ("GET", "/api/audit", self.api_audit),
                ("POST", "/api/sessions/revoke", self.api_revoke), ("POST", "/api/rerun", self.api_rerun),
                ("POST", "/api/queue/cancel", self.api_cancel), ("POST", "/api/forget", self.api_forget),
-               ("GET", "/api/screen", self.api_screen), ("GET", "/api/stats", self.api_stats)]
+               ("GET", "/api/screen", self.api_screen), ("GET", "/api/stats", self.api_stats),
+               ("GET", "/api/endpoints", self.api_endpoints), ("POST", "/api/crawl", self.api_crawl),
+               ("GET", "/api/crawl/status", self.api_crawl_status)]
         for method, path, handler in api:
             app.router.add_route(method, path, handler)
         return app
@@ -502,6 +505,66 @@ class Dashboard:
             except discord.HTTPException:
                 pass
         return web.json_response({"ok": True})
+
+    async def api_endpoints(self, request: web.Request) -> web.Response:
+        """Paths sandboxed mods used on a host (our own history - nothing is sent to the host)."""
+        host = re.sub(r"[^a-z0-9.\-]", "", request.query.get("host", "").lower())[:120]
+        if not host or not self.bot.cfg.sandbox_enabled:
+            return web.json_response({"host": host, "paths": [], "runs": 0})
+        try:
+            return web.json_response(await self.bot.sandbox.endpoints(host))
+        except Exception as ex:
+            return web.json_response({"error": str(ex)[:200]}, status=502)
+
+    async def api_crawl(self, request: web.Request) -> web.Response:
+        """Starts a polite site map of a website (admins only, one at a time per admin)."""
+        from . import crawler
+        body = await self._json(request)
+        url = str(body.get("url", "")).strip()[:500]
+        try:
+            pages = max(1, min(crawler.MAX_PAGES_LIMIT, int(body.get("pages", 60))))
+        except (TypeError, ValueError):
+            pages = 60
+        who = self._who(request)
+        mine = [j for j in self.crawls.values() if j["who"] == who and j["state"] == "running"]
+        if mine:
+            return web.json_response({"error": "a site map of yours is still running"}, status=429)
+        if sum(j["state"] == "running" for j in self.crawls.values()) >= 2:
+            return web.json_response({"error": "two site maps are already running - try again in a minute"}, status=429)
+        try:
+            await crawler.check_target(url if "://" in url else "https://" + url)
+        except crawler.CrawlError as ex:
+            return web.json_response({"error": str(ex)}, status=400)
+        job_id = secrets.token_hex(8)
+        job: dict[str, Any] = {"id": job_id, "who": who, "url": url, "state": "running", "done": 0, "limit": pages,
+                               "started": time.time()}
+        self.crawls[job_id] = job
+        for old in sorted(self.crawls, key=lambda k: self.crawls[k]["started"])[:-10]:
+            if self.crawls[old]["state"] != "running":
+                del self.crawls[old]
+
+        def progress(done: int, limit: int) -> None:
+            job["done"] = done
+
+        async def run() -> None:
+            try:
+                job["result"] = await crawler.site_map(url, pages, progress)
+                job["state"] = "done"
+            except crawler.CrawlError as ex:
+                job["state"], job["error"] = "failed", str(ex)
+            except Exception as ex:
+                log.exception("site map")
+                job["state"], job["error"] = "failed", f"{type(ex).__name__}: {ex}"[:300]
+
+        asyncio.create_task(run())
+        self.audit(who, "site map", url, request.remote or "")
+        return web.json_response({"id": job_id})
+
+    async def api_crawl_status(self, request: web.Request) -> web.Response:
+        job = self.crawls.get(request.query.get("id", "")[:16])
+        if job is None or job["who"] != self._who(request):
+            return web.json_response({"error": "unknown"}, status=404)
+        return web.json_response({k: v for k, v in job.items() if k != "who"})
 
     async def api_forget(self, request: web.Request) -> web.Response:
         sha = str((await self._json(request)).get("sha", "")).lower()[:64]

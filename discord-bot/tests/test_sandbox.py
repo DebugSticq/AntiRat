@@ -818,3 +818,26 @@ class FabricApiTest(unittest.TestCase):
             self.assertEqual(p.read_bytes(), data)
             # nothing satisfies the constraint: no download at all (the image's copy stays)
             self.assertIsNone(orchestrator.fetch_fabric_api(self._jar({"fabric-api": ">=0.200.0"}), dest, "26.3"))
+
+
+class EndpointsAndBodiesTest(unittest.TestCase):
+    def test_endpoint_map(self):
+        h = service.History(Path(tempfile.mkdtemp()) / "h.db")
+        rep = {"verdict": "malicious", "file": "a.jar",
+               "http": [{"host": "api.evil.example", "method": "POST", "path": "/gate.php?id=1", "tag": ""},
+                        {"host": "discord.com", "method": "POST", "path": "/api/webhooks/123/SECRET", "tag": "webhook"}],
+               "decoded": [{"value": "https://evil.example/panel/upload", "kind": "url"}]}
+        h.add("r1", "a" * 64, rep, {}, time.time(), time.time())
+        d = h.endpoints("evil.example")
+        paths = {(p["host"], p["path"]) for p in d["paths"]}
+        self.assertIn(("api.evil.example", "/gate.php"), paths)
+        self.assertIn(("evil.example", "/panel/upload"), paths)
+        d2 = h.endpoints("discord.com")
+        self.assertEqual(d2["paths"][0]["path"], "/api/webhooks/123/…")   # token masked
+
+    def test_body_view(self):
+        v = orchestrator.body_view(b'{"t":"' + base64.b64encode(b"hidden session token value") + b'"}')
+        self.assertIn('"t"', v["body"])
+        self.assertIn("hidden session token value", v["layers"][0])
+        self.assertEqual(orchestrator.body_view(b"\x89PNG\r\n\x1a\n" + bytes(50))["binary"], "PNG picture")
+        self.assertEqual(orchestrator.body_view(b""), {})

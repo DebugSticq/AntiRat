@@ -148,7 +148,7 @@ def make_handler(w: Worker):
         def do_GET(self):  # noqa: N802
             url = urlparse(self.path)
             q = parse_qs(url.query)
-            if url.path not in ("/health", "/live", "/history", "/report", "/screen", "/stats"):
+            if url.path not in ("/health", "/live", "/history", "/report", "/screen", "/stats", "/endpoints"):
                 self._send(404, {"error": "not found"})
                 return
             if not self._guard(b""):
@@ -174,6 +174,8 @@ def make_handler(w: Worker):
                     self.wfile.write(png)
             elif url.path == "/stats":
                 self._send(200, svc.dashboard(30))
+            elif url.path == "/endpoints":
+                self._send(200, svc.history.endpoints((q.get("host") or [""])[0][:120]))
             elif url.path == "/history":
                 def num(k: str, d: int) -> int:
                     try:

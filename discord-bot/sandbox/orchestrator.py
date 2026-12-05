@@ -729,6 +729,61 @@ def _zip_members(data: bytes) -> list[bytes]:
     return out
 
 
+BODY_TEXT = 4000      # characters of a request body kept in the report
+BODY_REQUESTS = 80    # requests whose body is kept (the rest only as size)
+
+
+def _printable(b: bytes) -> str | None:
+    """Text if the bytes are (almost) readable UTF-8, else None."""
+    if not b:
+        return None
+    try:
+        t = b.decode("utf-8")
+    except UnicodeDecodeError:
+        t = b.decode("latin-1")
+        if sum(ch.isprintable() or ch in "\r\n\t" for ch in t) < 0.95 * len(t):
+            return None
+    if sum(ch.isprintable() or ch in "\r\n\t" for ch in t) < 0.9 * len(t):
+        return None
+    return t
+
+
+def body_view(body: bytes, headers: dict | None = None) -> dict:
+    """What a request carried, readable for the dashboard: the body as text (pretty JSON), plus the readable
+    layers a rat wrapped inside (base64, gzip, URL-encoding, zip members). Binary data is shown as hex."""
+    if not body:
+        return {}
+    out: dict[str, Any] = {}
+    text = _printable(body)
+    if text is not None:
+        stripped = text.strip()
+        if stripped[:1] in "{[":
+            try:
+                text = json.dumps(json.loads(stripped), indent=1, ensure_ascii=False)
+            except ValueError:
+                pass
+        out["body"] = text[:BODY_TEXT]
+        if len(text) > BODY_TEXT:
+            out["bodyCut"] = True
+    else:
+        out["bodyHex"] = body[:192].hex(" ")
+        kind = ("zip archive" if body[:2] == b"PK" else "gzip data" if body[:2] == b"\x1f\x8b"
+                else "PNG picture" if body[:4] == b"\x89PNG" else "JPEG picture" if body[:3] == b"\xff\xd8\xff"
+                else "binary data")
+        out["binary"] = kind
+    layers, seen = [], {text or ""}
+    for layer in _payloads(body)[1:40]:
+        t = _printable(layer)
+        if t and t not in seen and len(t.strip()) >= 8 and not any(t in x for x in seen):
+            seen.add(t)
+            layers.append(t[:1200])
+        if len(layers) >= 4:
+            break
+    if layers:
+        out["layers"] = layers
+    return out
+
+
 def _payloads(body: bytes) -> list[bytes]:
     """The body plus everything a rat might have wrapped the loot in: zip archives, gzip/zlib/deflate,
     base64 blobs inside JSON or forms, URL-encoding and JSON escapes (rats rarely send raw text)."""
@@ -1021,13 +1076,24 @@ def build_report(jar: Path, work: Path, canaries: dict[str, str], seconds: int, 
                 else:
                     canaries_sent.append({"what": what, "host": where, "path": e.get("path", "")})
                     tl(rel, "theft", f"sent the fake {what} to {where}", "bad")
+            found = [what for what, secret in canaries.items() if _contains(blob, secret)]
             if t == "http" and not game:
-                http.append({"method": e.get("method"), "host": host, "path": e.get("path", ""), "tag": e.get("tag", ""),
-                             "bytes": e.get("bodyLen", 0), "t": rel})
+                entry = {"method": e.get("method"), "host": host, "path": e.get("path", ""), "tag": e.get("tag", ""),
+                         "bytes": e.get("bodyLen", 0), "t": rel, "headers": e.get("headers") or {}}
+                if found:
+                    entry["secrets"] = found
+                if sum(1 for x in http if "body" in x or "bodyHex" in x) < BODY_REQUESTS:
+                    entry.update(body_view(body))
+                http.append(entry)
                 tl(rel, "http", f"{e.get('method')} {host}{str(e.get('path', ''))[:80]}" + (f" ({e['tag']})" if e.get("tag") else ""),
                    "warn" if e.get("tag") in SUSPICIOUS_TAGS else "info")
             elif t == "tcp":
-                tcp.append({"host": "sinkhole", "port": e.get("port"), "bytes": e.get("bodyLen", 0)})
+                entry = {"host": "sinkhole", "port": e.get("port"), "bytes": e.get("bodyLen", 0), "t": rel}
+                if found:
+                    entry["secrets"] = found
+                if len(tcp) < 20:
+                    entry.update(body_view(body))
+                tcp.append(entry)
                 tl(rel, "tcp", f"raw connection to port {e.get('port')}", "warn")
         elif t == "tls_error":
             tls_errors += 1

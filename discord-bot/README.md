@@ -318,6 +318,14 @@ What it shows:
 * **History filters**: text, verdict, contacted host, technique and date range. Works on phones too.
 * **Report extras**: official-file comparison, code family, second run / retry, decoded addresses, a text for
   reporting the webhook to Discord or Telegram, IOC export including decoded values.
+* **Requests with their content**: every request a mod sent to the fake internet, with headers, body (JSON pretty
+  printed, binary as hex) and the layers hidden inside it (base64, gzip, URL-encoding, zip). Requests that carry a
+  decoy are marked; a search box filters by host, path or content. The first 80 requests of a run keep their body
+  (4000 characters each).
+* **Endpoints** tab: type a host and see every path analysed mods used on it (from the sandbox history, nothing
+  is sent to the host). Admins can also **map the website**: the bot reads robots.txt, sitemaps, links, forms and
+  the site's JavaScript and lists pages and API-like endpoints - like a search engine, max. 2 requests per second,
+  up to 200 pages, no guessing of hidden paths. Internal addresses are refused; the site sees the bot server's IP.
 
 ```
 DASHBOARD_ENABLED=true

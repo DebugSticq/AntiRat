@@ -499,6 +499,16 @@ class SandboxManager:
         svc = await self._local_service()
         return await asyncio.to_thread(svc.screen, run_id)
 
+    async def endpoints(self, host: str) -> dict[str, Any]:
+        """All paths sandboxed mods used on a host (from the run history)."""
+        if self.remote:
+            status, data = await self._call("GET", "/endpoints", {"host": host}, timeout=30)
+            if status != 200:
+                raise RuntimeError(data.get("error") or f"HTTP {status}")
+            return data
+        svc = await self._local_service()
+        return await asyncio.to_thread(svc.history.endpoints, host)
+
     async def stats(self) -> dict[str, Any]:
         if self.remote:
             status, data = await self._call("GET", "/stats", timeout=20)

@@ -267,8 +267,16 @@ class DashboardTest(unittest.IsolatedAsyncioTestCase):
                                ("/api/sessions/revoke", {"id": "x" * 16})):
                 self.assertEqual((await self.client.post(path, json=body, headers=h)).status, 403, path)
             self.assertEqual((await self.client.get("/api/audit")).status, 403)
+            self.assertEqual((await self.client.post("/api/crawl", json={"url": "https://example.com"}, headers=h)).status, 403)
         # removed from the setting: the session stops working at once
         self.assertEqual((await self.client.get("/api/me")).status, 401)
+
+    async def test_crawl_refuses_internal(self):
+        _, me = await self.login()
+        h = {"Origin": self.origin, "X-CSRF-Token": me["csrf"]}
+        for url in ("http://127.0.0.1:8080/", "http://localhost/", "file:///etc/passwd"):
+            r = await self.client.post("/api/crawl", json={"url": url}, headers=h)
+            self.assertEqual(r.status, 400, url)
 
     async def test_public_report_page(self):
         sha = "ab" * 32

@@ -60,6 +60,16 @@ CREATE INDEX IF NOT EXISTS runs_started ON runs(started);
 SAFE_NAME = re.compile(r"[^A-Za-z0-9._ +()-]")
 
 
+def _host(url: str) -> str:
+    m = re.match(r"^[a-z]+://([^/:?#]+)", str(url), re.I)
+    return m.group(1).lower() if m else ""
+
+
+def _path(url: str) -> str:
+    m = re.match(r"^[a-z]+://[^/?#]+(/[^#]*)?", str(url), re.I)
+    return (m.group(1) or "/") if m else "/"
+
+
 class History:
     def __init__(self, path: Path):
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -128,6 +138,51 @@ class History:
             rows = self.db.execute(f"SELECT * FROM runs{clause} ORDER BY started DESC LIMIT ? OFFSET ?",
                                    args + [max(1, min(200, limit)), max(0, offset)]).fetchall()
         return {"total": total, "items": [self._row(r) for r in rows]}
+
+    def endpoints(self, host: str, limit: int = 3000) -> dict[str, Any]:
+        """Every URL path that sandboxed mods used on a host (or its subdomains), with methods, counts and runs.
+        Only from our own runs - nothing is sent to the host."""
+        host = re.sub(r"[^a-z0-9.\-]", "", host.lower().strip().strip("."))[:120]
+        if not host:
+            return {"host": "", "paths": [], "runs": 0}
+        with self.lock:
+            rows = self.db.execute("SELECT id, file, verdict, started, report FROM runs WHERE cached_from IS NULL AND "
+                                   "report LIKE ? ORDER BY started DESC LIMIT ?", (f"%{host}%", limit)).fetchall()
+        paths: dict[tuple[str, str], dict[str, Any]] = {}
+        runs = set()
+        for row in rows:
+            try:
+                rep = json.loads(row["report"])
+            except ValueError:
+                continue
+            seen = [(x.get("host", ""), x.get("method") or "GET", x.get("path") or "/", x.get("tag", ""))
+                    for x in rep.get("http") or []]
+            seen += [(_host(d.get("value", "")), "decoded", _path(d.get("value", "")), d.get("kind", ""))
+                     for d in rep.get("decoded") or []]
+            for h, method, path, tag in seen:
+                h = (h or "").lower()
+                if h != host and not h.endswith("." + host):
+                    continue
+                path = re.sub(r"(/api/webhooks/\d+/)[^/?#\s]+", r"\1…", str(path))[:300]   # webhook tokens masked
+                path = re.sub(r"(/bot\d+:)[A-Za-z0-9_-]+", r"\1…", path)
+                key = (h, path.split("?")[0])
+                e = paths.setdefault(key, {"host": h, "path": key[1], "methods": set(), "count": 0, "tags": set(),
+                                           "queries": set(), "runs": [], "first": row["started"], "last": row["started"]})
+                e["methods"].add(method)
+                e["count"] += 1
+                if tag:
+                    e["tags"].add(tag)
+                if "?" in path and len(e["queries"]) < 5:
+                    e["queries"].add(path.split("?", 1)[1][:200])
+                if len(e["runs"]) < 8 and row["id"] not in [r["id"] for r in e["runs"]]:
+                    e["runs"].append({"id": row["id"], "file": row["file"], "verdict": row["verdict"]})
+                e["first"] = min(e["first"], row["started"])
+                e["last"] = max(e["last"], row["started"])
+                runs.add(row["id"])
+        out = sorted(paths.values(), key=lambda e: (-e["count"], e["host"], e["path"]))
+        for e in out:
+            e["methods"], e["tags"], e["queries"] = sorted(e["methods"]), sorted(e["tags"]), sorted(e["queries"])
+        return {"host": host, "paths": out[:500], "runs": len(runs)}
 
     def stats(self) -> dict[str, Any]:
         with self.lock:

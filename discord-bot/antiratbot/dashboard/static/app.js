@@ -109,11 +109,11 @@ function every(ms, fn) {
 
 function route() {
   const tab = (location.hash || "#overview").slice(1);
-  state.tab = ["overview", "live", "history", "scans", "audit"].includes(tab) ? tab : "overview";
+  state.tab = ["overview", "live", "history", "scans", "endpoints", "audit"].includes(tab) ? tab : "overview";
   document.querySelectorAll("#nav a").forEach((a) => a.classList.toggle("active", a.dataset.tab === state.tab));
   closeDrawer();
   state.liveSig = "";
-  ({ overview: showOverview, live: showLive, history: showHistory, scans: showScans, audit: showAudit })[state.tab]();
+  ({ overview: showOverview, live: showLive, history: showHistory, scans: showScans, endpoints: showEndpoints, audit: showAudit })[state.tab]();
 }
 
 // ------------------------------------------------------------------------------------------ overview
@@ -834,6 +834,106 @@ async function showScans() {
   load();
 }
 
+// ------------------------------------------------------------------------------------------ endpoints
+function hostOf(text) {
+  const t = String(text || "").trim();
+  try { return new URL(t.includes("://") ? t : "https://" + t).hostname.toLowerCase(); } catch (e) { return ""; }
+}
+
+function endpointTable(rows, cols) {
+  return h("table", { class: "table" }, h("thead", {}, h("tr", {}, cols.map(([t]) => h("th", { text: t })))),
+    h("tbody", {}, rows.map((r) => h("tr", {}, cols.map(([, f]) => h("td", {}, f(r)))))));
+}
+
+function seenCard(d) {
+  if (d.error) return card("Seen in the sandbox", empty(d.error));
+  if (!d.paths || !d.paths.length) return card("Seen in the sandbox", empty(`No sandbox run used ${d.host || "this host"} yet.`));
+  const lines = d.paths.map((p) => `${p.methods.join(",")} https://${p.host}${p.path}`).join("\n");
+  return card(`Seen in the sandbox · ${d.paths.length} paths in ${d.runs} runs`,
+    h("p", { class: "muted small", text: "Every path that analysed mods sent requests to on this host (or its subdomains). Webhook and bot tokens are masked." }),
+    endpointTable(d.paths, [
+      ["Path", (p) => h("span", { class: "mono wrap", text: p.host + p.path })],
+      ["How", (p) => h("span", {}, p.methods.map((m) => h("span", { class: "tag" + (m === "decoded" ? " warn" : ""), text: m })), p.tags.map((t) => h("span", { class: "tag warn", text: t })))],
+      ["Times", (p) => h("span", { text: String(p.count) })],
+      ["Mods", (p) => h("span", {}, p.runs.map((r) => h("button", { class: "linklike", type: "button", text: r.file, title: r.verdict, onclick: () => openReport(r.id) })))],
+      ["Last", (p) => h("span", { class: "muted nowrap", text: ago(p.last) })],
+    ]),
+    p_queries(d.paths),
+    h("button", { class: "ghost small", type: "button", text: "Copy list", onclick: () => copy(lines) }));
+}
+
+function p_queries(paths) {
+  const q = paths.filter((p) => p.queries && p.queries.length);
+  if (!q.length) return null;
+  return h("details", { class: "raw" }, h("summary", { text: `Query strings (${q.length})` }),
+    h("pre", { text: q.map((p) => p.path + "\n  ?" + p.queries.join("\n  ?")).join("\n") }));
+}
+
+function crawlCard(res) {
+  const eps = res.endpoints || [];
+  const api = eps.filter((e) => e.api);
+  const all = [...(res.pages || []).map((p) => p.url), ...eps.map((e) => e.url)];
+  return card(`Site map of ${res.host} · ${(res.pages || []).length} pages, ${eps.length} endpoints · ${res.seconds}s`,
+    res.notes && res.notes.length ? h("p", { class: "muted small", text: res.notes.join(" · ") }) : null,
+    api.length ? h("div", {}, h("h3", { text: `API-like endpoints (${api.length})` }), endpointTable(api, [
+      ["URL", (e) => h("span", { class: "mono wrap", text: e.url })],
+      ["Found in", (e) => h("span", {}, e.found.map((f) => h("span", { class: "tag", text: f })), e.methods.map((m) => h("span", { class: "tag warn", text: m })))],
+    ])) : null,
+    h("details", { class: "raw", open: true }, h("summary", { text: `Pages (${(res.pages || []).length})` }), endpointTable(res.pages || [], [
+      ["URL", (p) => h("a", { href: p.url, target: "_blank", rel: "noopener noreferrer nofollow", class: "mono wrap", text: p.url })],
+      ["Status", (p) => h("span", { class: "tag" + (String(p.status).startsWith("2") ? " good" : String(p.status).match(/^\d/) ? " warn" : ""), text: String(p.status) })],
+      ["Title", (p) => h("span", { class: "muted", text: p.title || (p.redirect ? "→ " + p.redirect : "") })],
+    ])),
+    h("details", { class: "raw" }, h("summary", { text: `All endpoints (${eps.length})` }), endpointTable(eps, [
+      ["URL", (e) => h("span", { class: "mono wrap", text: e.url })],
+      ["Found in", (e) => h("span", {}, e.found.map((f) => h("span", { class: "tag", text: f })))],
+      ["Visited", (e) => h("span", { class: "muted", text: e.visited ? "yes" : "" })],
+    ])),
+    res.robots && res.robots.length ? h("details", { class: "raw" }, h("summary", { text: `robots.txt rules (${res.robots.length})` }), h("pre", { text: res.robots.join("\n") })) : null,
+    res.sitemap && res.sitemap.length ? h("details", { class: "raw" }, h("summary", { text: `Sitemap entries (${res.sitemap.length})` }), h("pre", { text: res.sitemap.join("\n") })) : null,
+    res.external && res.external.length ? h("details", { class: "raw" }, h("summary", { text: `Other hosts it links to (${res.external.length})` }), h("pre", { text: res.external.join("\n") })) : null,
+    h("button", { class: "ghost small", type: "button", text: "Copy all URLs", onclick: () => copy([...new Set(all)].join("\n")) }));
+}
+
+async function showEndpoints() {
+  stopTimer();
+  const v = $("#view");
+  const input = h("input", { type: "search", placeholder: "Host or URL, e.g. evil-panel.example or https://evil-panel.example/api", value: state.epQuery || "" });
+  const pages = h("select", {}, [20, 60, 120, 200].map((n) => h("option", { value: n, text: `${n} pages`, selected: n === 60 })));
+  const seen = h("div");
+  const crawl = h("div");
+  const lookup = async () => {
+    const host = hostOf(input.value);
+    if (!host) { toast("Enter a host or URL", true); return; }
+    state.epQuery = input.value.trim();
+    fill(seen, card("Seen in the sandbox", empty("Loading…")));
+    try { fill(seen, seenCard(await api("/api/endpoints?host=" + encodeURIComponent(host)))); } catch (e) { fill(seen, seenCard({ error: e.message })); }
+  };
+  const startCrawl = async () => {
+    const url = input.value.trim();
+    if (!hostOf(url)) { toast("Enter a host or URL", true); return; }
+    let job;
+    try { job = await api("/api/crawl", { url, pages: Number(pages.value) }); } catch (e) { toast(e.message, true); return; }
+    const status = h("p", { class: "muted", text: "Starting…" });
+    fill(crawl, card("Site map", status));
+    const poll = async () => {
+      let d;
+      try { d = await api("/api/crawl/status?id=" + job.id); } catch (e) { status.textContent = e.message; return; }
+      if (d.state === "running") { status.textContent = `Reading pages… ${d.done} / ${d.limit}`; setTimeout(poll, 2000); return; }
+      if (d.state === "failed") { fill(crawl, card("Site map", empty("Failed: " + d.error))); return; }
+      fill(crawl, crawlCard(d.result));
+    };
+    poll();
+  };
+  input.addEventListener("keydown", (ev) => { if (ev.key === "Enter") lookup(); });
+  const crawlBtn = isAdmin() ? h("button", { class: "ghost", type: "button", text: "Map the website", title: "Reads robots.txt, sitemaps, links, forms and scripts of the site (no guessing). The site sees the bot's IP.", onclick: startCrawl }) : null;
+  fill(v, h("div", { class: "section-head" }, h("h1", { text: "Endpoints" }), h("span", { class: "muted", text: "which paths a host has - from our sandbox runs, or by mapping the website" })),
+    card(null, h("div", { class: "filters" }, input, h("button", { class: "btn", type: "button", text: "Look up", onclick: lookup }), isAdmin() ? pages : null, crawlBtn),
+      h("p", { class: "muted small", text: "Look up: only our own sandbox history, nothing is sent to the host. Map the website: the bot visits the site like a search engine (robots.txt, sitemap, links, forms, JavaScript), max. 2 requests per second, no guessing of hidden paths; the site sees the bot server's IP." })),
+    seen, crawl);
+  if (state.epQuery) lookup();
+}
+
 // ------------------------------------------------------------------------------------------ audit
 async function showAudit() {
   stopTimer();
@@ -941,6 +1041,51 @@ function reportHelp(item) {
     h("pre", { class: "mono wrap", text }), h("button", { class: "btn", type: "button", text: "Copy text", onclick: () => copy(text) })));
 }
 
+// ---- what each request carried (headers, body, decoded layers)
+function requestDetails(x) {
+  const parts = [];
+  const hd = Object.entries(x.headers || {});
+  if (hd.length) parts.push(h("div", { class: "kv small" }, hd.flatMap(([k, v]) => [h("span", { text: k }), h("span", { class: "mono wrap", text: String(v) })])));
+  if (x.body) parts.push(h("div", { class: "muted small", text: "Body" + (x.bodyCut ? " (first 4000 characters)" : "") }), h("pre", { text: x.body }));
+  if (x.bodyHex) parts.push(h("div", { class: "muted small", text: `Body: ${x.binary || "binary data"} (first bytes as hex)` }), h("pre", { text: x.bodyHex }));
+  (x.layers || []).forEach((l, i) => parts.push(h("div", { class: "muted small", text: `Decoded layer ${i + 1} (base64 / gzip / URL-encoding / zip inside the body)` }), h("pre", { text: l })));
+  if (!parts.length) parts.push(h("p", { class: "muted small", text: x.bytes ? "Content not kept (only the first requests of a run are stored)." : "No body - the request itself (URL) is all it sent." }));
+  const copyText = [`${x.method || "TCP"} ${x.host || ""}${x.path || ""}${x.port ? " port " + x.port : ""}`, ...hd.map(([k, v]) => `${k}: ${v}`), "", x.body || x.bodyHex || "", ...(x.layers || []).map((l) => "\n--- decoded ---\n" + l)].join("\n");
+  parts.push(h("button", { class: "ghost small", type: "button", text: "Copy request", onclick: () => copy(copyText) }));
+  return h("div", { class: "reqbody" }, parts);
+}
+
+function requestsSection(r) {
+  const reqs = (r.http || []).map((x) => ({ ...x, kind: "http" })).concat((r.tcp || []).filter((t) => t.bytes).map((t) => ({ ...t, kind: "tcp" })));
+  if (!reqs.length) return null;
+  const listEl = h("div", { class: "reqlist" });
+  const render = (q) => {
+    listEl.replaceChildren();
+    const ql = q.trim().toLowerCase();
+    const shown = reqs.filter((x) => !ql || [x.host, x.path, x.body, ...(x.layers || []), ...Object.values(x.headers || {})].join("\n").toLowerCase().includes(ql));
+    for (const x of shown.slice(0, 300)) {
+      const d = h("details", { class: "req" + (x.secrets ? " bad" : "") });
+      d.append(h("summary", {},
+        h("span", { class: "ev-t", text: x.t != null ? Number(x.t).toFixed(1) + "s" : "" }),
+        h("span", { class: "mono" }, x.kind === "tcp" ? `TCP port ${x.port}` : `${x.method} `,
+          x.kind === "tcp" ? "" : h("button", { class: "linklike mono", type: "button", text: x.host, title: "All scans that contacted this host", onclick: (ev) => { ev.preventDefault(); searchHost(x.host); } }),
+          x.kind === "tcp" ? "" : (x.path || "")),
+        x.tag ? h("span", { class: "tag warn", text: x.tag }) : null,
+        ...(x.secrets || []).map((sct) => h("span", { class: "tag bad", text: "contains " + sct })),
+        h("span", { class: "muted", text: ` ${bytes(x.bytes || 0)}` })));
+      d.addEventListener("toggle", () => { if (d.open && d.children.length === 1) d.append(requestDetails(x)); });
+      listEl.append(d);
+    }
+    if (!shown.length) listEl.append(h("p", { class: "muted", text: "No request contains that." }));
+  };
+  const search = h("input", { type: "search", placeholder: "Search in requests (host, path, body, decoded data)", class: "reqsearch" });
+  search.addEventListener("input", () => render(search.value));
+  render("");
+  return h("section", { class: "rsec" }, h("h3", { text: `Requests (${reqs.length})` }),
+    h("p", { class: "muted small", text: "Everything the mod sent to the fake internet. Click a request to see its headers, body and what was hidden inside it." }),
+    search, listEl);
+}
+
 function setOf(list) { return new Set(list.filter(Boolean)); }
 function diffList(title, a, b) {
   const A = setOf(a), B = setOf(b);
@@ -1037,7 +1182,7 @@ async function openReport(id) {
     list("Timeline", r.timeline, (e) => [h("span", { class: "ev-t", text: e.t.toFixed(1) + "s" }), h("span", { class: "lvl " + e.level }), h("span", { text: e.text })]),
     list("Data sent out", (r.canariesSent || []).concat((tok.sent || []).map((s) => ({ what: "session token", host: s.host, path: s.path }))),
       (c) => [h("b", { text: c.what }), " → ", h("span", { class: "mono", text: c.host + (c.path || "") })]),
-    list("Network", r.http, (x) => [h("span", { class: "mono" }, `${x.method} `, h("button", { class: "linklike mono", type: "button", text: x.host, title: "All scans that contacted this host", onclick: () => searchHost(x.host) }), x.path || ""), x.tag ? h("span", { class: "tag warn", text: x.tag }) : null, h("span", { class: "muted", text: ` ${x.bytes || 0} B` })]),
+    requestsSection(r),
     list("DNS lookups", r.dns, (x) => h("span", { class: "mono", text: x })),
     list("Sensitive files read", r.files, (f) => [h("b", { text: f.what }), " ", h("span", { class: "mono", text: f.path }), h("div", { class: "muted", text: f.by })]),
     list("Looked for", r.probes, (p) => [h("b", { text: p.what }), " ", h("span", { class: "mono", text: p.path }), h("span", { class: "muted", text: p.found ? " · found" : " · missing" }), h("div", { class: "muted", text: p.by })]),
