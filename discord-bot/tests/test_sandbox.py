@@ -776,3 +776,45 @@ class OpsAndExtrasTest(unittest.TestCase):
         self.assertIn("Verdächtiges Verhalten", em.title)
         self.assertTrue(any("Zusatzprüfungen" in f.name for f in em.fields))
         self.assertIsInstance(em, discord.Embed)
+
+
+class FabricApiTest(unittest.TestCase):
+    """A mod that needs a newer Fabric API than the image has gets one for its run (not a second copy)."""
+
+    def _jar(self, depends):
+        d = Path(tempfile.mkdtemp())
+        with zipfile.ZipFile(d / "m.jar", "w") as z:
+            z.writestr("fabric.mod.json", json.dumps({"id": "m", "depends": depends}))
+        return d / "m.jar"
+
+    def test_constraint_detection(self):
+        self.assertTrue(orchestrator.wants_newer_fabric_api(self._jar({"fabric-api": ">=0.168.0+26.3"})))
+        self.assertFalse(orchestrator.wants_newer_fabric_api(self._jar({"fabric-api": "*"})))
+        self.assertFalse(orchestrator.wants_newer_fabric_api(self._jar({"minecraft": "26.3"})))
+
+    def test_picks_matching_version(self):
+        data = b"fabric api bytes"
+        versions = [{"version_number": "0.169.1+26.3", "files": [{"primary": True, "url": "https://cdn/x169.jar",
+                     "filename": "fabric-api-0.169.1+26.3.jar", "size": len(data),
+                     "hashes": {"sha512": hashlib.sha512(data).hexdigest()}}]},
+                    {"version_number": "0.167.0+26.3", "files": [{"primary": True, "url": "https://cdn/x167.jar",
+                     "filename": "fabric-api-0.167.0+26.3.jar", "size": 1, "hashes": {"sha512": "0"}}]}]
+
+        class Resp(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        def fake_open(req, timeout=0):
+            url = req.full_url if hasattr(req, "full_url") else req
+            return Resp(json.dumps(versions).encode() if "api.modrinth.com" in url else data)
+
+        dest = Path(tempfile.mkdtemp())
+        with mock.patch.object(orchestrator.urllib.request, "urlopen", side_effect=fake_open):
+            p = orchestrator.fetch_fabric_api(self._jar({"fabric-api": ">=0.168.0+26.3"}), dest, "26.3")
+            self.assertEqual(p.name, "fabric-api-0.169.1_26.3.jar")
+            self.assertEqual(p.read_bytes(), data)
+            # nothing satisfies the constraint: no download at all (the image's copy stays)
+            self.assertIsNone(orchestrator.fetch_fabric_api(self._jar({"fabric-api": ">=0.200.0"}), dest, "26.3"))

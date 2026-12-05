@@ -344,40 +344,68 @@ def required_mods(jar: Path) -> list[str]:
     return out[:MAX_DEPS]
 
 
+UA = {"User-Agent": "antirat-sandbox (github.com/DebugSticq/AntiRat)"}
+
+
+def modrinth_file(slug: str, want, mc: str, dest: Path, prefix: str = "dep-", strict: bool = False) -> Path | None:
+    """Newest Modrinth version of a project for this Minecraft version that satisfies `want` (a Fabric
+    'depends' value), downloaded and SHA-512 checked. strict: None instead of the newest when nothing matches."""
+    q = urllib.parse.urlencode({"loaders": json.dumps(["fabric"]), "game_versions": json.dumps([mc])})
+    req = urllib.request.Request(f"https://api.modrinth.com/v2/project/{urllib.parse.quote(slug)}/version?{q}", headers=UA)
+    with urllib.request.urlopen(req, timeout=20) as r:
+        versions = json.loads(r.read())
+    if not versions:
+        return None
+    chosen = next((v for v in versions if version_matches(want, re.sub(r"^[^0-9]*", "", v["version_number"]))), None)
+    if chosen is None:
+        if strict:
+            return None
+        chosen = versions[0]
+    f = next((x for x in chosen["files"] if x.get("primary")), chosen["files"][0])
+    if f.get("size", 0) > MAX_DEP_BYTES:
+        return None
+    with urllib.request.urlopen(urllib.request.Request(f["url"], headers=UA), timeout=60) as r:
+        data = r.read(MAX_DEP_BYTES + 1)
+    if hashlib.sha512(data).hexdigest() != f["hashes"]["sha512"]:
+        return None
+    target = dest / (prefix + re.sub(r"[^A-Za-z0-9._-]", "_", f["filename"]))
+    target.write_bytes(data)
+    return target
+
+
+def wants_newer_fabric_api(jar: Path) -> bool:
+    """The mod pins a Fabric API version (">=0.168.0+26.3"). The image's copy can be older than that."""
+    want = required_constraints(jar).get("fabric-api")
+    alts = want if isinstance(want, list) else [want]
+    return want is not None and any(str(a).strip() not in ("", "*") for a in alts)
+
+
+def fetch_fabric_api(jar: Path, dest: Path, mc: str) -> Path | None:
+    """A Fabric API that satisfies the mod's constraint. It replaces the copy in the image (mounted over it),
+    so there is never a second Fabric API in the mods folder."""
+    if not wants_newer_fabric_api(jar):
+        return None
+    try:
+        return modrinth_file("fabric-api", required_constraints(jar).get("fabric-api"), mc, dest, prefix="", strict=True)
+    except Exception as ex:
+        print(f"Fabric API update for the run failed: {ex}", file=sys.stderr)
+        return None
+
+
 def fetch_dependencies(jar: Path, dest: Path, mc: str) -> tuple[list[Path], list[str]]:
     """Downloads required mods from Modrinth (trusted source, SHA-512 verified) so the uploaded mod can load."""
     got, missing = [], []
-    ua = {"User-Agent": "antirat-sandbox (github.com/DebugSticq/AntiRat)"}
     constraints = required_constraints(jar)
     for dep in required_mods(jar):
-        slug = ALIASES.get(dep, dep)
         try:
-            q = urllib.parse.urlencode({"loaders": json.dumps(["fabric"]), "game_versions": json.dumps([mc])})
-            req = urllib.request.Request(f"https://api.modrinth.com/v2/project/{urllib.parse.quote(slug)}/version?{q}",
-                                         headers=ua)
-            with urllib.request.urlopen(req, timeout=20) as r:
-                versions = json.loads(r.read())
-            if not versions:
-                missing.append(dep)
-                continue
             # prefer a version that satisfies the mod's constraint (e.g. "1.3.2" or ">=1.3"), else the newest
-            want = constraints.get(dep)
-            chosen = next((v for v in versions if version_matches(want, re.sub(r"^[^0-9]*", "", v["version_number"]))),
-                          versions[0])
-            f = next((x for x in chosen["files"] if x.get("primary")), chosen["files"][0])
-            if f.get("size", 0) > MAX_DEP_BYTES:
-                missing.append(dep)
-                continue
-            with urllib.request.urlopen(urllib.request.Request(f["url"], headers=ua), timeout=60) as r:
-                data = r.read(MAX_DEP_BYTES + 1)
-            if hashlib.sha512(data).hexdigest() != f["hashes"]["sha512"]:
-                missing.append(dep)
-                continue
-            target = dest / ("dep-" + re.sub(r"[^A-Za-z0-9._-]", "_", f["filename"]))
-            target.write_bytes(data)
-            got.append(target)
+            target = modrinth_file(ALIASES.get(dep, dep), constraints.get(dep), mc, dest)
         except Exception:
+            target = None
+        if target is None:
             missing.append(dep)
+        else:
+            got.append(target)
     return got, missing
 
 
@@ -435,6 +463,12 @@ def run_sandbox(jar: Path, *, runtime: str = "runsc", seconds: int = 120, extra_
             shutil.copy2(m, mods / m.name)
         progress("dependencies", work)
         deps_got, deps_missing = (fetch_dependencies(jar, mods, mc) if fetch_deps else ([], []))
+        api_dir = work / "fabric-api"
+        api_dir.mkdir()
+        fabric_api = fetch_fabric_api(jar, api_dir, mc) if fetch_deps else None
+        if fabric_api is not None:
+            os.chmod(fabric_api, 0o444)
+        os.chmod(api_dir, 0o555)
         for p in mods.iterdir():
             os.chmod(p, 0o444)
         os.chmod(mods, 0o555)
@@ -525,6 +559,7 @@ def run_sandbox(jar: Path, *, runtime: str = "runsc", seconds: int = 120, extra_
                 "--tmpfs", "/sb/game:size=1g,exec,nosuid,uid=10001,gid=10001",
                 "-v", f"{mods}:/sb/mods:ro", "-v", f"{work / 'ca-runner'}:/sb/ca:ro", "-v", f"{work / 'out'}:/sb/out:rw",
                 "-v", f"{work / 'key'}:/sb/key:rw",
+                *(["-v", f"{fabric_api}:/opt/mc/extra-mods/fabric-api.jar:ro"] if fabric_api is not None else []),
                 *env_args, image, "run")
         progress("running", work)
         early = wait_runner(runner_name, work, canaries, aes_key, seconds + boot + 120 + (180 if multiplayer else 0))
@@ -542,7 +577,8 @@ def run_sandbox(jar: Path, *, runtime: str = "runsc", seconds: int = 120, extra_
         report["engine"] = ENGINE
         report["file"] = display
         report["minecraft"] = mc
-        report["dependencies"] = {"added": [p.name[4:] for p in deps_got], "missing": deps_missing}
+        report["dependencies"] = {"added": [p.name[4:] for p in deps_got] + ([fabric_api.name] if fabric_api else []),
+                                  "missing": deps_missing}
         off = official.check(jar, ALIASES)
         if off:
             report["official"] = off
