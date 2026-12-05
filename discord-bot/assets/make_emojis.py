@@ -1,11 +1,17 @@
-"""Draws the bot's custom emojis as 32x32 pixel art (same style as the AntiRat icon), scaled to 128x128."""
+"""Draws the bot's custom emojis as 32x32 pixel art (same style as the AntiRat icon), scaled to 128x128.
+
+Usage:  python make_emojis.py [output folder] [mod icon]
+Without arguments it writes to assets/emojis next to this script and uses the mod's icon from the repo.
+"""
 import sys
 from pathlib import Path
 from PIL import Image, ImageDraw
 
+HERE = Path(__file__).resolve().parent
 N = 32
-OUT = Path(sys.argv[1])
-ICON = Path(sys.argv[2])
+OUT = Path(sys.argv[1]) if len(sys.argv) > 1 else HERE / "emojis"
+ICON = Path(sys.argv[2]) if len(sys.argv) > 2 else HERE.parent.parent / "src" / "main" / "resources" / "assets" / "antirat" / "icon.png"
+OUT.mkdir(parents=True, exist_ok=True)
 
 def mask(fn):
     m = Image.new("1", (N, N), 0)
