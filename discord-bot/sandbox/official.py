@@ -23,7 +23,7 @@ from typing import Any
 
 UA = {"User-Agent": "antirat-sandbox (github.com/DebugSticq/AntiRat)"}
 MODRINTH = "https://api.modrinth.com/v2"
-MAX_BYTES = 60 * 1024 * 1024
+MAX_BYTES = 110 * 1024 * 1024
 _CACHE: dict[str, tuple[float, Any]] = {}
 
 

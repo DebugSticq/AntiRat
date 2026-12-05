@@ -257,10 +257,10 @@ class AntiRatScanner:
     def available(self) -> bool:
         return self.jar.is_file() and bool(self.java)
 
-    async def _run(self, *args: str, timeout: int = 180) -> dict[str, Any]:
+    async def _run(self, *args: str, timeout: int = 180, heap_mb: int = 768) -> dict[str, Any]:
         if not self.available():
             raise RuntimeError("scanner not ready (Java missing or AntiRat jar not downloaded yet)")
-        cmd = [self.java, "-Xmx768m", "-Djava.awt.headless=true", "-jar", str(self.jar),
+        cmd = [self.java, f"-Xmx{heap_mb}m", "-Djava.awt.headless=true", "-jar", str(self.jar),
                "--rules-cache", str(self.rules_cache), *args]
         async with self._sem:
             proc = await asyncio.create_subprocess_exec(
@@ -279,7 +279,10 @@ class AntiRatScanner:
 
     async def scan(self, jar: Path, modrinth: bool = True) -> ScanResult:
         args = ["--json"] + ([] if modrinth else ["--no-modrinth"]) + [str(jar)]
-        data = await self._run(*args)
+        # big jars (modpacks with bundled libraries) need more time and memory
+        mb = jar.stat().st_size / 1048576 if jar.exists() else 0
+        heap = int(os.environ.get("SCANNER_HEAP_MB", "0") or 0) or min(3072, max(768, int(768 + mb * 16)))
+        data = await self._run(*args, timeout=int(180 + mb * 3), heap_mb=heap)
         if not data.get("results"):
             raise RuntimeError("scanner returned no result")
         r = data["results"][0]

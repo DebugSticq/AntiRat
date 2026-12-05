@@ -71,7 +71,7 @@ class Worker:
         self.service = service or SandboxService.from_env()
         self.runtime = self.service.runtime
         self.max_seconds = self.service.max_seconds
-        self.max_bytes = int(os.environ.get("MAX_JAR_MB", "25")) * 1024 * 1024
+        self.max_bytes = int(os.environ.get("MAX_JAR_MB", "100")) * 1024 * 1024
         self.allow = [ipaddress.ip_network(n.strip()) for n in
                       os.environ.get("SANDBOX_ALLOW", "127.0.0.0/8,172.16.0.0/12,10.0.0.0/8,192.168.0.0/16").split(",")
                       if n.strip()]

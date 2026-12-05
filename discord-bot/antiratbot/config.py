@@ -84,7 +84,7 @@ class Config:
             github_repo=os.environ.get("GITHUB_REPO", "DebugSticq/AntiRat").strip(),
             github_token=os.environ.get("GITHUB_TOKEN", "").strip(),
             data_dir=data,
-            max_jar_mb=_int("MAX_JAR_MB", 25),
+            max_jar_mb=_int("MAX_JAR_MB", 100),
             sandbox_enabled=_bool("SANDBOX_ENABLED", False),
             sandbox_runtime=os.environ.get("SANDBOX_RUNTIME", "runsc").strip() or "runsc",
             sandbox_seconds=max(30, min(600, _int("SANDBOX_SECONDS", 120))),
