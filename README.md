@@ -7,6 +7,8 @@
 
 <img src="docs/icon-512.png" alt="AntiRat icon" width="96" align="right">
 
+<p align="center"><img src="docs/antirat-demo.gif" alt="AntiRat: a clean mod, a rat that fills the risk bar, and the sandbox catching it stealing a decoy token" width="720"></p>
+
 **Download:** [Modrinth](https://modrinth.com/mod/antirat-debugsticq) · [GitHub releases](https://github.com/DebugSticq/AntiRat/releases/latest) ·
 **Report a mod:** [new issue](https://github.com/DebugSticq/AntiRat/issues/new?template=mod-report.md) ·
 **Request a review:** [new issue](https://github.com/DebugSticq/AntiRat/issues/new?template=verify-request.md) ·
