@@ -240,6 +240,44 @@ function suiteCard(su) {
       () => [r.mod, `got ${r.verdict}, expected ${r.expected}`, ...(r.problems || [])]))));
 }
 
+// ---- where the time of a run goes
+const PHASES = [["dependencies", "Dependencies", "ph-dep"], ["prepare", "Prepare (rest)", "ph-prep"], ["boot", "Game start", "ph-boot"],
+  ["observe", "Watching the mod", "ph-obs"], ["analyse", "Analysis", "ph-an"]];
+function phaseParts(t) {
+  const boot = t.boot || 0, run = t.run || 0;
+  return { dependencies: t.dependencies || 0, prepare: Math.max(0, (t.prepare || 0) - (t.dependencies || 0)),
+    boot, observe: Math.max(0, run - boot), analyse: t.analyse || 0 };
+}
+function phaseBar(t) {
+  const parts = phaseParts(t);
+  const total = Object.values(parts).reduce((a, b) => a + b, 0) || 1;
+  const bar = h("div", { class: "phasebar", role: "img", "aria-label": PHASES.map(([k, l]) => `${l} ${Math.round(parts[k])} s`).join(", ") });
+  for (const [k, label, cls] of PHASES) {
+    if (!parts[k]) continue;
+    const seg = h("div", { class: "phaseseg " + cls, title: `${label}: ${parts[k].toFixed(1)} s` });
+    seg.style.width = (100 * parts[k] / total).toFixed(2) + "%";
+    bar.append(seg);
+  }
+  const legend = h("div", { class: "phaselegend small" }, PHASES.filter(([k]) => parts[k]).map(([k, label, cls]) =>
+    h("span", {}, h("i", { class: "dot " + cls }), `${label} ${Math.round(parts[k])} s`)));
+  return [bar, legend];
+}
+function timingsSection(t) {
+  if (!t || !t.total) return null;
+  const tags = [t.aotCache ? h("span", { class: "tag good", text: "AOT cache" }) : null,
+    t.quietStop ? h("span", { class: "tag", text: "stopped early: nothing happened" }) : null];
+  return h("section", { class: "rsec" }, h("h3", { text: `Run time · ${Math.round(t.total)} s` }), ...phaseBar(t), h("div", {}, tags));
+}
+function phasesCard(p) {
+  const pct = (n) => p.runs ? Math.round(100 * n / p.runs) + "%" : "-";
+  return card(`Where the time goes · average of ${p.runs} runs`, ...phaseBar(p),
+    h("div", { class: "kv" },
+      h("span", { text: "Total per run" }), h("span", { text: p.total ? `${Math.round(p.total)} s` : "-" }),
+      h("span", { text: "Started with AOT cache" }), h("span", { text: pct(p.aotRuns) }),
+      h("span", { text: "Stopped early (quiet mod)" }), h("span", { text: pct(p.quietRuns) }),
+      h("span", { text: "Repacked copies answered from history" }), h("span", { text: String(p.sameCode || 0) })));
+}
+
 function opsCard(ops) {
   const labels = { backup: "Database backup", egress: "Isolation self-test", "mc-check": "Minecraft versions" };
   const rows = Object.keys(labels).map((k) => {
@@ -320,7 +358,8 @@ async function showOverview() {
         topList("Most scanned files", (top.files || []).map((f) => ({ label: f.file, n: f.count, cls: VCLS[f.verdict] === "bad" ? "flagged" : "other", hint: "scans · last verdict " + f.verdict, id: f.id, extra: pill(f.verdict) })),
           (r) => openReport(r.id), "No files yet.")),
       h("div", { class: "grid2" }, suiteCard(st && st.testsuite), healthCard(st && st.health)),
-      st && !st.error ? opsCard(st.ops) : null);
+      st && !st.error ? opsCard(st.ops) : null,
+      st && st.phases && st.phases.runs ? phasesCard(st.phases) : null);
   });
 }
 
@@ -1179,6 +1218,7 @@ async function openReport(id) {
       h("pre", { text: (g.runner.error ? g.runner.error + "\n" : "") + g.runner.log.join("\n") })) : null,
     whyBar(r),
     checksCard(r),
+    timingsSection(r.timings),
     list("Decoded at runtime", r.decoded, (d) => [h("span", { class: d.hidden && d.webhook ? "bad-text mono" : "mono", text: d.value }), h("span", { class: "tag" + (d.hidden ? " warn" : ""), text: d.hidden ? "hidden in the jar" : d.kind }), h("div", { class: "muted", text: `${d.how || ""} · ${d.by || ""}` })]),
     (r.official && r.official.diff) ? list("Classes not in the official file", (r.official.diff.added || []).map((x) => ["added", x]).concat((r.official.diff.changed || []).map((x) => ["changed", x])),
       ([k, x]) => [h("b", { class: "bad-text", text: k }), " ", h("span", { class: "mono", text: x })]) : null,

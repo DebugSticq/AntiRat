@@ -918,7 +918,7 @@ public final class Observe {
     static boolean ourArg(String a) {
         return a.startsWith("-javaagent:") || a.startsWith("-Dantirat.") || a.startsWith("-Dfabric.debug.")
                 || a.startsWith("-Djava.security.properties") || a.contains("/sb/") || a.contains("observe.jar")
-                || a.startsWith("-XX:TieredStopAtLevel") || a.equals("-XX:-UsePerfData");
+                || a.startsWith("-XX:TieredStopAtLevel") || a.equals("-XX:-UsePerfData") || a.startsWith("-XX:AOTCache");
     }
 
     public static List<String> inputArgs(java.lang.management.RuntimeMXBean b, String site) {

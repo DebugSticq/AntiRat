@@ -138,7 +138,7 @@ class Verify(commands.Cog):
         # Dynamic check for the reviewers (no rate limit - every request gets one run)
         if self.bot.sandbox.enabled and scan.loader in ("fabric", "quilt", ""):
             await scan_cog.enqueue(path, data["mod"], interaction.user, thread,  # type: ignore[union-attr]
-                                   source="review request")
+                                   source="review request", priority=5)
         self.bot.store.incr("stats", "review_requests")
         where = link_out if self.bot.is_home(forum.guild) and self.bot.is_home(interaction.guild) else (
             f"{link_out}\n-# The request is in the AntiRat Discord: {self.bot.cfg.community_invite}")

@@ -1,6 +1,8 @@
 """The bot class: shared services (config, storage, scanner, sandbox) and startup."""
 from __future__ import annotations
 
+import asyncio
+
 import logging
 import time
 from pathlib import Path
@@ -71,6 +73,7 @@ class AntiRatBot(commands.Bot):
             await self.scanner.refresh_rules(self.http_session)
         except Exception as e:  # keep running - updates are retried by the updates cog
             log.warning("Scanner update at startup failed: %s", e)
+        asyncio.create_task(self.scanner.warm())  # first scan after a restart is fast too
         if not self.scanner.available():
             log.error("Scanner not ready: needs Java 21+ (downloaded automatically) and access to GitHub.")
         await self.sandbox.start()
@@ -118,6 +121,7 @@ class AntiRatBot(commands.Bot):
         log.info("Logged in as %s (%s) in %d server(s)", self.user, self.user.id if self.user else "?", len(self.guilds))
 
     async def close(self) -> None:
+        await self.scanner.close()
         await self.sandbox.stop()
         if self.dashboard:
             await self.dashboard.stop()

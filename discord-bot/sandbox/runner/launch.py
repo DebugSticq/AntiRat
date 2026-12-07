@@ -668,6 +668,8 @@ def main() -> int:
     OUT.mkdir(parents=True, exist_ok=True)
     env = dict(os.environ)
     seconds = int(env.get("SB_SECONDS", "120"))
+    training = env.get("SB_AOT_TRAIN") == "1"   # clean run that only records the AOT class cache
+    quiet_after = int(env.get("SB_QUIET") or 0)  # stop when the mod did nothing for this many seconds
     boot_budget = int(env.get("SB_BOOT", "240"))
     build_home(env)
 
@@ -748,6 +750,9 @@ def main() -> int:
            # ... plus startup speed (hidden from mods): only the quick C1 compiler - C2 would take CPU from a boot that
            # lasts minutes, not hours - and no hsperfdata files (also a classic "who else runs here" trace)
            "-XX:TieredStopAtLevel=1", "-XX:-UsePerfData",
+           # JDK 25 AOT cache: classes the game always needs come pre-loaded and pre-linked (faster boot)
+           *(["-XX:AOTCacheOutput=/sb/aot-out/app.aot"] if training else
+             ["-XX:AOTCache=/sb/aot/app.aot"] if Path("/sb/aot/app.aot").is_file() else []),
            "-javaagent:/opt/sb/observe.jar", "-Dantirat.sb.events=/sb/out/events.jsonl", f"-Dantirat.sb.game={GAME}",
            "-Dfabric.debug.disableClassPathIsolation=true",
            f"-Djavax.net.ssl.trustStore={store}", "-Djavax.net.ssl.trustStorePassword=changeit",
@@ -777,6 +782,7 @@ def main() -> int:
         cmd += ["--quickPlayMultiplayer", host]  # some rats only act on a server join, or on specific servers
     elif world:
         cmd += ["--quickPlaySingleplayer", WORLD_NAME]  # rats often wait for a world/server join
+    status["aotCache"] = Path("/sb/aot/app.aot").is_file() and not training
     t0 = time.time()
     proc = subprocess.Popen(cmd, cwd=GAME, env=game_env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     status["started"] = True
@@ -792,8 +798,18 @@ def main() -> int:
     # booting with software rendering takes a while and must not eat the time the mod gets.
     stopped = False
     player_stop, player = threading.Event(), None
+    events = OUT / "events.jsonl"
+    last_size, last_change = -1, time.time()
     while proc.poll() is None:
         now = time.time() - t0
+        # quiet stop: the mod has been in the world for a while and nothing at all happened for quiet_after seconds
+        # (no event from the observer). Time bombs are covered by the second run with the clock moved forward.
+        try:
+            size = events.stat().st_size
+        except OSError:
+            size = 0
+        if size != last_size:
+            last_size, last_change = size, time.time()
         if player is None and status["worldAt"] is not None and now > status["worldAt"] + 5:
             player = threading.Thread(target=simulate_player, args=(player_stop, env), daemon=True)
             player.start()
@@ -801,6 +817,11 @@ def main() -> int:
         if ready is None and status["titleAt"] is not None and (not world or now - status["titleAt"] > 75):
             ready = status["titleAt"]
         if (ready is not None and now >= ready + seconds) or (ready is None and now >= boot_budget) or STOP.is_set():
+            stopped = True
+            break
+        if (quiet_after and status["worldAt"] is not None and now >= status["worldAt"] + max(45, seconds * 0.4)
+                and time.time() - last_change >= quiet_after):
+            status["quietStop"] = round(now - status["worldAt"], 1)
             stopped = True
             break
         time.sleep(0.5)
@@ -811,7 +832,8 @@ def main() -> int:
         save_status()
         proc.send_signal(signal.SIGTERM)
         try:
-            proc.wait(timeout=3 if STOP.is_set() else 8)
+            # writing the AOT cache at exit takes a while
+            proc.wait(timeout=120 if training else 3 if STOP.is_set() else 8)
         except subprocess.TimeoutExpired:
             proc.kill()
             proc.wait()

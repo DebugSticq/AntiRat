@@ -299,8 +299,13 @@ def stage_of(run: dict[str, Any] | None) -> tuple[int, float, str]:
     return 1, min(0.33, 0.05 + elapsed / 600), (f"{int(elapsed)} s" if elapsed else "")
 
 
+def fmt_eta(sec: int, lang: str = "en") -> str:
+    m = max(1, round(sec / 60))
+    return (f"ca. {m} Min." if lang == "de" else f"about {m} min") if sec >= 60 else ("unter 1 Min." if lang == "de" else "under 1 min")
+
+
 def sandbox_status_layout(display: str, stage: int, progress: float, detail: str = "", *, position: int = 0,
-                          seconds: int = 120, lang: str = "en") -> discord.ui.LayoutView:
+                          seconds: int = 120, lang: str = "en", eta: int | None = None) -> discord.ui.LayoutView:
     T = _t(lang)
     c = discord.ui.Container(accent_colour=BLUE if stage else GREY)
     c.add_item(discord.ui.TextDisplay(f"### {e('sandbox')} {T('Sandbox')} · {clip(display, 70)}"))
@@ -314,7 +319,8 @@ def sandbox_status_layout(display: str, stage: int, progress: float, detail: str
             label += f" · {detail}"
         lines.append(f"{mark} {'**' + label + '**' if i == stage else label}")
     c.add_item(discord.ui.TextDisplay("\n".join(lines)))
-    c.add_item(discord.ui.TextDisplay(f"{emoji_bar(progress, 1, 'b', 12)}  **{int(progress * 100)}%**"))
+    eta_text = f" · {T('ready in')} {fmt_eta(eta, lang)}" if eta else ""
+    c.add_item(discord.ui.TextDisplay(f"{emoji_bar(progress, 1, 'b', 12)}  **{int(progress * 100)}%**{eta_text}"))
     c.add_item(discord.ui.TextDisplay(
         f"-# {T('Isolated · no internet · decoy accounts')} · {T('joins a world, then')} {seconds} s {T('in-game')}"))
     v = discord.ui.LayoutView(timeout=None)

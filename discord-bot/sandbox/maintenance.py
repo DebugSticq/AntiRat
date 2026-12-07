@@ -3,7 +3,8 @@
     python -m sandbox.maintenance backup     daily: copy of the history database, the last 7 are kept
     python -m sandbox.maintenance egress     daily: proves that a sandbox network has no way out (internet, host)
     python -m sandbox.maintenance mc-check   weekly: new Minecraft release? builds its image if SANDBOX_AUTO_BUILD=1
-    python -m sandbox.maintenance all        all three
+    python -m sandbox.maintenance aot        daily: AOT class cache for every runner image that has none (faster boot)
+    python -m sandbox.maintenance all        all of them
 
 Every step writes its result to SANDBOX_STATE_DIR/maintenance.json; the worker shows it in /stats ("ops"),
 and the bot raises an alarm when something failed. Exit code 0 = everything fine.
@@ -158,10 +159,30 @@ def mc_check() -> dict[str, Any]:
     result["built"] = built_versions()
     result["ok"] = r.returncode == 0 and latest in result["built"]
     result["note"] = f"built Minecraft {latest}" if result["ok"] else "build failed: " + (r.stderr or r.stdout)[-400:]
+    if result["ok"]:
+        result["aot"] = aot()  # the new image boots faster from its first run on
     return result
 
 
-STEPS = {"backup": backup, "egress": egress, "mc-check": mc_check}
+def aot() -> dict[str, Any]:
+    """Trains the JDK 25 AOT cache for each runner image without one (a clean game start, no uploaded mod)."""
+    if os.environ.get("SANDBOX_AOT", "1") == "0":
+        return {"ok": True, "note": "switched off (SANDBOX_AOT=0)"}
+    images = [f"{orchestrator.RUNNER_REPO}:{v}" for v in built_versions()] or [orchestrator.RUNNER_IMAGE]
+    done, failed, have = [], [], []
+    runtime = os.environ.get("SANDBOX_RUNTIME", "runsc")
+    for image in images:
+        if orchestrator.aot_file(image) is not None:
+            have.append(image)
+            continue
+        res = orchestrator.train_aot(image, runtime)
+        (done if res.get("ok") else failed).append(f"{image}: " + (f"{res.get('bytes', 0) // 1048576} MB in {res.get('seconds')} s"
+                                                                   if res.get("ok") else res.get("error", "?")))
+    return {"ok": not failed, "trained": done, "failed": failed, "cached": have,
+            **({"error": "; ".join(failed)[:300]} if failed else {})}
+
+
+STEPS = {"backup": backup, "egress": egress, "mc-check": mc_check, "aot": aot}
 
 
 def main(argv: list[str]) -> int:

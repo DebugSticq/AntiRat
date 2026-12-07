@@ -36,6 +36,10 @@ Automatic features:
 * leaked tokens and webhook URLs are deleted with a DM explaining what to do, members verify with a button, ping
   roles are self-assignable, new AntiRat releases and blocklist updates are announced
 * new reviewed files are announced in #reviewed-mods as soon as the signed rules are live
+* **fast scans**: the scanner JVM keeps running in the background (`--serve`, needs AntiRat 1.6+ - older jars
+  start one JVM per scan as before), up to `SCANNER_WORKERS` scans at once (default: CPU cores, max. 4), and the
+  VirusTotal lookup runs while the jar is scanned
+* **sandbox queue**: the most suspicious mods run first; the queue message shows an estimated time
 * 60 custom pixel-art emojis (application emojis, uploaded automatically; `assets/make_emojis.py` draws them),
   including segments for risk and progress bars
 
@@ -152,6 +156,14 @@ Options in `/etc/antirat-sandbox.env` (restart the service after changes):
 | `SANDBOX_OFFICIAL_CHECK` | `1` | compare the jar with the official file on Modrinth (SHA-1) / CurseForge (fingerprint); added or changed classes are reported |
 | `CURSEFORGE_API_KEY` | – | optional, enables the CurseForge part of the official-file check |
 | `SANDBOX_AUTO_BUILD` | `0` | `1`: the weekly version check builds the image of a new Minecraft release by itself |
+| `SANDBOX_PARALLEL` | `0` | runs at the same time; `0` = automatic (about 2 CPU cores and 4.5 GB memory per run) |
+| `SANDBOX_QUIET_STOP` / `SANDBOX_QUIET_SECONDS` | `1` / `60` | end a run early when the mod did nothing at all for 60 s after joining the world (time bombs are covered by the second run) |
+| `SANDBOX_AOT` | `1` | JDK 25 AOT class cache for a faster game start, trained daily from a clean run (`maintenance aot`) |
+| `SANDBOX_KVM` | `auto` | gVisor on KVM if the server has `/dev/kvm` - `install-host.sh` tests it and only switches when it works |
+
+**Speed:** a renamed or repacked copy of an analysed jar (same classes, other file name/zip/metadata) gets that
+result at once; libraries from Modrinth are kept in a local cache (checked by SHA-512); the dashboard shows where the
+time of each run goes (dependencies, game start, watching, analysis) and the averages on the overview.
 
 **Timers** (set up by `install-host.sh`): the test suite runs every night, a database backup (the last 7 are kept)
 and an isolation self-test (a container on a sandbox network tries to reach the internet and the host - every try

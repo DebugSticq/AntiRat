@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import re
 import time
 import uuid
 from pathlib import Path
@@ -25,6 +26,10 @@ log = logging.getLogger("antirat.scan")
 
 JAR_SUFFIXES = (".jar", ".jar.disabled")
 KEEP_UPLOADS = 2 * 3600
+# sandbox queue order: the higher, the earlier. Automatic runs use the static score (dangerous mods first),
+# someone who asked for a run explicitly is in between, review requests come last.
+PRIO_REQUEST = 15
+PRIO_REVIEW = 5
 
 
 def is_jar(att: discord.Attachment) -> bool:
@@ -104,10 +109,23 @@ class Scan(commands.Cog):
 
     async def scan_file(self, path: Path, filename: str, ctx: dict | None = None) -> ScanResult:
         """Static scan + VirusTotal hash lookup + statistics (used for uploads and links)."""
-        result = await self.bot.scanner.scan(path)
-        result.file = filename
+        # the VirusTotal lookup only needs the hash, so it runs while the jar is being scanned
+        vt_task = None
         if self.bot.virustotal.enabled and self.bot.http_session:
-            result.extra["vt"] = await self.bot.virustotal.lookup(self.bot.http_session, result.sha256)
+            sha = path.stem if re.fullmatch(r"[0-9a-f]{64}", path.stem) else await asyncio.to_thread(sha256_file, path)
+            vt_task = asyncio.create_task(self.bot.virustotal.lookup(self.bot.http_session, sha))
+        try:
+            result = await self.bot.scanner.scan(path)
+        except BaseException:
+            if vt_task is not None:
+                vt_task.cancel()
+            raise
+        result.file = filename
+        if vt_task is not None:
+            try:
+                result.extra["vt"] = await vt_task
+            except Exception as ex:
+                log.debug("VirusTotal: %s", ex)
         s = self.bot.store
         s.incr("stats", "scans")
         if result.verdict == "rat":
@@ -166,7 +184,7 @@ class Scan(commands.Cog):
             await self.archive(interaction.guild, result, path, interaction.user)
         if auto:
             await self.enqueue(path, result.name or file.filename, interaction.user, msg.channel, reply_to=msg,
-                               source="/scan (auto)")
+                               source="/scan (auto)", priority=result.score)
         if self.dangerous(result) and interaction.guild:
             await self.bot.log_to(interaction.guild, "modlog", embeds.log_embed(
                 f"{e('danger')} Dangerous jar scanned", f"{interaction.user.mention} scanned **{file.filename}** "
@@ -217,12 +235,14 @@ class Scan(commands.Cog):
         await self.enqueue(path, name, interaction.user, status.channel, status=status, source="button")
 
     # ---------------------------------------------------------------------------------- sandbox
-    def queued_view(self, name: str, guild: discord.Guild | None) -> discord.ui.LayoutView:
-        return results.sandbox_status_layout(name, 0, 0.0, position=self.bot.sandbox.position() + 1,
+    def queued_view(self, name: str, guild: discord.Guild | None, priority: int = PRIO_REQUEST) -> discord.ui.LayoutView:
+        sb = self.bot.sandbox
+        return results.sandbox_status_layout(name, 0, 0.0, position=sb.position() + 1, eta=sb.eta(priority=priority),
                                              seconds=self.bot.cfg.sandbox_seconds, lang=i18n.lang_of(self.bot, guild))
 
     async def enqueue(self, path: Path, display: str, user: discord.abc.User, channel, *, status=None,
-                      reply_to: discord.Message | None = None, source: str = "", fresh: bool = False) -> Job:
+                      reply_to: discord.Message | None = None, source: str = "", fresh: bool = False,
+                      priority: int = PRIO_REQUEST) -> Job:
         """Queues a sandbox run. The job only keeps ids, so it survives a restart and its message can still be
         updated hours later (interaction tokens expire after 15 minutes, channel messages do not)."""
         guild = getattr(channel, "guild", None)
@@ -233,7 +253,8 @@ class Scan(commands.Cog):
         job = await self.bot.sandbox.submit(path, user.id, display, channel_id=channel.id,
                                              status_id=status.id if status is not None else None,
                                              reply_to_id=reply_to.id if reply_to is not None else None,
-                                             guild_id=guild.id if guild else None, requester=requester, fresh=fresh)
+                                             guild_id=guild.id if guild else None, requester=requester, fresh=fresh,
+                                             priority=priority)
         self.icons[job.id] = icon
         return job
 
@@ -255,7 +276,7 @@ class Scan(commands.Cog):
             return
         guild = bot.get_guild(job.guild_id) if job.guild_id else None
         view = results.sandbox_status_layout(job.display, 1, 0.05, seconds=bot.cfg.sandbox_seconds,
-                                             lang=i18n.lang_of(bot, guild))
+                                             lang=i18n.lang_of(bot, guild), eta=int(bot.sandbox.avg_run()))
         self.live_state[job.id] = (1, 5)
         try:
             if job.status_id:
@@ -352,7 +373,7 @@ class Scan(commands.Cog):
             await self.archive(message.guild, result, path, message.author)
             if auto:
                 await self.enqueue(path, result.name or att.filename, message.author, message.channel, reply_to=out,
-                                   source="upload (auto)")
+                                   source="upload (auto)", priority=result.score)
 
     # ------------------------------------------------------------------------------ live progress
     @tasks.loop(seconds=12)
@@ -388,9 +409,10 @@ class Scan(commands.Cog):
             if ch is None:
                 continue
             guild = self.bot.get_guild(job.guild_id) if job.guild_id else None
+            left = int(self.bot.sandbox.avg_run() - (time.time() - (job.started_at or time.time())))
             view = results.sandbox_status_layout(job.display, stage, progress, detail,
                                                  seconds=run.get("seconds") or self.bot.cfg.sandbox_seconds,
-                                                 lang=i18n.lang_of(self.bot, guild))
+                                                 lang=i18n.lang_of(self.bot, guild), eta=max(30, left))
             try:
                 await ch.get_partial_message(job.status_id).edit(view=view)
             except discord.HTTPException as ex:
@@ -403,6 +425,7 @@ class Scan(commands.Cog):
     # -------------------------------------------------------------------------------- cleanup
     @tasks.loop(minutes=20)
     async def cleanup(self) -> None:
+        await self.bot.scanner.stop_idle()
         now = time.time()
         for p in self.bot.uploads.glob("*"):
             try:

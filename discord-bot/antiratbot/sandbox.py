@@ -173,6 +173,11 @@ def extra_lines(d: dict[str, Any]) -> list[str]:
         out.append("Restarted once after a sandbox problem")
     if ((d.get("game") or {}).get("runner") or {}).get("stoppedEarly"):
         out.append("Stopped early - the verdict was already clear")
+    elif (d.get("game") or {}).get("quietStop"):
+        out.append(f"Stopped after {int(d['game']['quietStop'])} s in the world - the mod did nothing at all")
+    same = d.get("sameCode") or {}
+    if same.get("file"):
+        out.append(f"Same code as {code(str(same['file'])[:60])} - only renamed or repacked, result reused")
     return out
 
 
@@ -206,6 +211,7 @@ class Job:
     fresh: bool = False
     queued_at: float = field(default_factory=time.time)
     started_at: float | None = None
+    priority: int = 0   # higher runs first (static scan score; explicit requests in between)
 
 
 class JobHandler(Protocol):
@@ -230,6 +236,7 @@ class SandboxManager:
         self.dir.mkdir(parents=True, exist_ok=True)
         self.state_file = bot.cfg.data_dir / "sandbox-queue.json"
         self.service = None  # local mode: sandbox.service.SandboxService
+        self.durations: deque[float] = deque(maxlen=20)  # seconds of recent real (not cached) runs, for the ETA
 
     @property
     def enabled(self) -> bool:
@@ -385,15 +392,38 @@ class SandboxManager:
     def position(self) -> int:
         return len(self.pending) + len(self.running)
 
+    def avg_run(self) -> float:
+        if self.durations:
+            return sum(self.durations) / len(self.durations)
+        avg = ((self.health.get("stats") or {}).get("avgSeconds") if isinstance(self.health, dict) else None)
+        return float(avg or 210)
+
+    def eta(self, job_id: str | None = None, priority: int = 0) -> int:
+        """Rough seconds until a job (or a new job with this priority) is finished."""
+        avg = self.avg_run()
+        if job_id is not None:
+            job = next((j for j in self.pending if j.id == job_id), None)
+            if job is None:
+                return int(avg)
+            priority = job.priority
+            ahead = [j for j in self.pending if (j.priority, -j.queued_at) > (job.priority, -job.queued_at)]
+        else:
+            ahead = [j for j in self.pending if j.priority >= priority]
+        # running jobs are about half done on average
+        slots = max(1, self.parallel)
+        busy = len(self.running) * 0.5
+        return int(avg * (1 + (len(ahead) + busy) / slots))
+
     async def submit(self, path: Path, user_id: int, display: str, *, channel_id: int | None = None,
                      status_id: int | None = None, reply_to_id: int | None = None, guild_id: int | None = None,
-                     requester: dict[str, Any] | None = None, fresh: bool = False) -> Job:
+                     requester: dict[str, Any] | None = None, fresh: bool = False, priority: int = 0) -> Job:
         job_id = uuid.uuid4().hex[:12]
         copy = self.dir / f"{job_id}.jar"
         await asyncio.to_thread(shutil.copyfile, path, copy)  # uploads/ is cleaned after 2 h, the queue may be longer
         requester = dict(requester or {})
         requester["jobId"] = job_id  # lets the bot find this run in the worker's live view (progress bar)
-        job = Job(job_id, str(copy), user_id, display, channel_id, status_id, reply_to_id, guild_id, requester, fresh)
+        job = Job(job_id, str(copy), user_id, display, channel_id, status_id, reply_to_id, guild_id, requester, fresh,
+                  priority=max(0, min(1000, int(priority))))
         self.history[user_id].append(time.monotonic())
         async with self.cond:
             self.pending.append(job)
@@ -436,7 +466,9 @@ class SandboxManager:
         while True:
             async with self.cond:
                 await self.cond.wait_for(lambda: bool(self.pending) and self.ready)
-                job = self.pending.pop(0)
+                # most dangerous first; same priority: first come, first served
+                job = max(self.pending, key=lambda j: (j.priority, -j.queued_at))
+                self.pending.remove(job)
                 job.started_at = time.time()
                 self.running[job.id] = job
                 self._save_queue()
@@ -445,6 +477,8 @@ class SandboxManager:
                     await self.handler.job_started(job)
                 data = await self._run(job)
                 self.bot.store.incr("stats", "sandbox")
+                if not data.get("cached") and data.get("verdict") != "failed":
+                    self.durations.append(time.time() - job.started_at)
                 if self.handler:
                     await self.handler.job_done(job, SandboxReport.from_json(data), None)
             except asyncio.CancelledError:

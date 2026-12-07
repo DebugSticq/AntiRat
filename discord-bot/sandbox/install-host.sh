@@ -94,6 +94,23 @@ while IFS= read -r line; do
   key="${line%%=*}"
   [[ "$line" =~ ^[A-Z_]+= ]] && ! grep -q "^$key=" $ENV_FILE && echo "$line" >> $ENV_FILE
 done < "$DEST/sandbox/antirat-sandbox.env.example"
+# gVisor on KVM: much less overhead per system call. Only if the server offers /dev/kvm (nested virtualisation)
+# and a test container really starts with it - otherwise the default platform stays.
+if [[ -e /dev/kvm && "$(grep -E '^SANDBOX_KVM=' $ENV_FILE | cut -d= -f2)" != "off" ]]; then
+  if ! docker info --format '{{json .Runtimes}}' | grep -q runsc-kvm; then
+    runsc install --runtime runsc-kvm -- --platform=kvm && systemctl reload docker && sleep 2
+  fi
+  if docker run --rm --runtime runsc-kvm --network none --entrypoint python3 antirat-sandbox-sinkhole:latest \
+       -c "print('kvm-ok')" 2>/dev/null | grep -q kvm-ok; then
+    sed -i 's/^SANDBOX_RUNTIME=runsc$/SANDBOX_RUNTIME=runsc-kvm/' $ENV_FILE
+    echo "    gVisor runs on KVM (faster)"
+  else
+    sed -i 's/^SANDBOX_RUNTIME=runsc-kvm$/SANDBOX_RUNTIME=runsc/' $ENV_FILE
+    echo "    KVM is not usable here - default gVisor platform"
+  fi
+else
+  echo "    no KVM on this server - default gVisor platform"
+fi
 cp "$DEST/sandbox/antirat-sandbox.service" /etc/systemd/system/
 systemctl daemon-reload
 systemctl enable antirat-sandbox.service
@@ -125,7 +142,7 @@ Persistent=true
 WantedBy=timers.target
 EOF
 for step in daily weekly; do
-  if [[ $step == daily ]]; then WHAT="backup egress"; WHEN="*-*-* 02:41"; else WHAT="mc-check"; WHEN="Sun *-*-* 05:23"; fi
+  if [[ $step == daily ]]; then WHAT="backup egress aot"; WHEN="*-*-* 02:41"; else WHAT="mc-check"; WHEN="Sun *-*-* 05:23"; fi
   cat > /etc/systemd/system/antirat-sandbox-$step.service <<EOF
 [Unit]
 Description=AntiRat sandbox maintenance ($WHAT)

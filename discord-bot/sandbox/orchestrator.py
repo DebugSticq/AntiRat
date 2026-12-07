@@ -345,15 +345,66 @@ def required_mods(jar: Path) -> list[str]:
 
 
 UA = {"User-Agent": "antirat-sandbox (github.com/DebugSticq/AntiRat)"}
+STATE_DIR = Path(os.environ.get("SANDBOX_STATE_DIR") or "/var/lib/antirat-sandbox")
+VERSION_CACHE_SECONDS = 30 * 60
+DEP_CACHE_FILES = 300
+_versions_cache: dict[tuple[str, str], tuple[float, list]] = {}
+
+
+def _modrinth_versions(slug: str, mc: str) -> list:
+    """Version list of a Modrinth project (kept 30 minutes - many runs need the same libraries)."""
+    key = (slug, mc)
+    hit = _versions_cache.get(key)
+    if hit and time.time() - hit[0] < VERSION_CACHE_SECONDS:
+        return hit[1]
+    q = urllib.parse.urlencode({"loaders": json.dumps(["fabric"]), "game_versions": json.dumps([mc])})
+    req = urllib.request.Request(f"https://api.modrinth.com/v2/project/{urllib.parse.quote(slug)}/version?{q}", headers=UA)
+    with urllib.request.urlopen(req, timeout=20) as r:
+        versions = json.loads(r.read())
+    _versions_cache[key] = (time.time(), versions)
+    return versions
+
+
+def _dep_cache() -> Path | None:
+    d = STATE_DIR / "depcache"
+    try:
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+    except OSError:
+        return None
+
+
+def _download_verified(url: str, sha512: str) -> bytes | None:
+    """A Modrinth file by its SHA-512: from the local cache, else downloaded (and cached)."""
+    cache = _dep_cache()
+    cached = cache / f"{sha512[:128]}.jar" if cache and re.fullmatch(r"[0-9a-f]{128}", sha512) else None
+    if cached is not None and cached.is_file():
+        data = cached.read_bytes()
+        if hashlib.sha512(data).hexdigest() == sha512:
+            os.utime(cached)
+            return data
+        cached.unlink(missing_ok=True)
+    with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=60) as r:
+        data = r.read(MAX_DEP_BYTES + 1)
+    if hashlib.sha512(data).hexdigest() != sha512:
+        return None
+    if cached is not None:
+        try:
+            tmp = cached.with_suffix(".part")
+            tmp.write_bytes(data)
+            os.replace(tmp, cached)
+            files = sorted(cache.glob("*.jar"), key=lambda p: p.stat().st_mtime)
+            for old in files[:-DEP_CACHE_FILES]:
+                old.unlink(missing_ok=True)
+        except OSError:
+            pass
+    return data
 
 
 def modrinth_file(slug: str, want, mc: str, dest: Path, prefix: str = "dep-", strict: bool = False) -> Path | None:
     """Newest Modrinth version of a project for this Minecraft version that satisfies `want` (a Fabric
     'depends' value), downloaded and SHA-512 checked. strict: None instead of the newest when nothing matches."""
-    q = urllib.parse.urlencode({"loaders": json.dumps(["fabric"]), "game_versions": json.dumps([mc])})
-    req = urllib.request.Request(f"https://api.modrinth.com/v2/project/{urllib.parse.quote(slug)}/version?{q}", headers=UA)
-    with urllib.request.urlopen(req, timeout=20) as r:
-        versions = json.loads(r.read())
+    versions = _modrinth_versions(slug, mc)
     if not versions:
         return None
     chosen = next((v for v in versions if version_matches(want, re.sub(r"^[^0-9]*", "", v["version_number"]))), None)
@@ -364,9 +415,8 @@ def modrinth_file(slug: str, want, mc: str, dest: Path, prefix: str = "dep-", st
     f = next((x for x in chosen["files"] if x.get("primary")), chosen["files"][0])
     if f.get("size", 0) > MAX_DEP_BYTES:
         return None
-    with urllib.request.urlopen(urllib.request.Request(f["url"], headers=UA), timeout=60) as r:
-        data = r.read(MAX_DEP_BYTES + 1)
-    if hashlib.sha512(data).hexdigest() != f["hashes"]["sha512"]:
+    data = _download_verified(f["url"], f["hashes"]["sha512"])
+    if data is None:
         return None
     target = dest / (prefix + re.sub(r"[^A-Za-z0-9._-]", "_", f["filename"]))
     target.write_bytes(data)
@@ -411,10 +461,86 @@ def fetch_dependencies(jar: Path, dest: Path, mc: str) -> tuple[list[Path], list
 
 # ------------------------------------------------------------------------------------------- the run
 
+def code_hash(jar: Path) -> str:
+    """Hash over the code of a jar (every .class file and its content, sorted by name), ignoring everything else.
+    A rat that is only renamed, re-zipped or got a new fabric.mod.json keeps the same code hash."""
+    try:
+        with zipfile.ZipFile(jar) as z:
+            parts = []
+            for info in z.infolist():
+                if info.filename.endswith(".class") and info.file_size < 8 * 1024 * 1024:
+                    parts.append((info.filename, hashlib.sha256(z.read(info)).hexdigest()))
+    except Exception:
+        return ""
+    if len(parts) < 3:  # too little code to say "the same mod"
+        return ""
+    h = hashlib.sha256()
+    for name, digest in sorted(parts):
+        h.update(f"{name}\0{digest}\n".encode())
+    return h.hexdigest()
+
+
+_image_ids: dict[str, tuple[float, str]] = {}
+
+
+def image_id(image: str) -> str:
+    hit = _image_ids.get(image)
+    if hit and time.time() - hit[0] < 300:
+        return hit[1]
+    r = _docker("image", "inspect", "-f", "{{.Id}}", image, check=False, timeout=30)
+    iid = r.stdout.strip().split(":")[-1][:24] if r.returncode == 0 else ""
+    _image_ids[image] = (time.time(), iid)
+    return iid
+
+
+def aot_file(image: str) -> Path | None:
+    """The trained AOT class cache of this image (made by `maintenance aot`), if there is one."""
+    if os.environ.get("SANDBOX_AOT", "1") == "0":
+        return None
+    iid = image_id(image)
+    p = STATE_DIR / "aot" / f"{iid}.aot"
+    return p if iid and p.is_file() and p.stat().st_size > 1024 else None
+
+
+def train_aot(image: str, runtime: str = "runsc") -> dict[str, Any]:
+    """Starts the game once without any uploaded mod and lets Java record which classes it loads (JDK 25 AOT
+    cache). Later runs of the same image load them from the cache and boot faster. A clean run on purpose:
+    no mod code may ever influence the cache."""
+    iid = image_id(image)
+    if not iid:
+        return {"ok": False, "error": f"image {image} not found"}
+    out = STATE_DIR / "aot"
+    out.mkdir(parents=True, exist_ok=True)
+    tmp = Path(tempfile.mkdtemp(prefix="aot-", dir=str(STATE_DIR)))
+    os.chmod(tmp, 0o777)
+    try:
+        jar = tmp / "aot-training.jar"
+        with zipfile.ZipFile(jar, "w") as z:  # an empty Fabric mod: the run needs a jar, it does nothing
+            z.writestr("fabric.mod.json", json.dumps({"schemaVersion": 1, "id": "aottraining", "version": "1.0.0",
+                                                      "name": "AOT training", "environment": "*"}))
+        t0 = time.time()
+        rep = run_sandbox(jar, runtime=runtime, seconds=20, name="aot-training.jar", fetch_deps=False,
+                          aot_train_dir=tmp, image_override=image)
+        made = tmp / "app.aot"
+        if not made.is_file() or made.stat().st_size < 1024:
+            return {"ok": False, "error": "Java wrote no AOT cache (game: " + str((rep.get("game") or {}).get("crash") or
+                                                                                 rep.get("summary", ""))[:200] + ")"}
+        target = out / f"{iid}.aot"
+        shutil.copyfile(made, target)
+        os.chmod(target, 0o444)
+        for old in out.glob("*.aot"):  # caches of images that no longer exist
+            if old != target and time.time() - old.stat().st_mtime > 7 * 86400:
+                old.unlink(missing_ok=True)
+        return {"ok": True, "image": image, "bytes": target.stat().st_size, "seconds": round(time.time() - t0)}
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def run_sandbox(jar: Path, *, runtime: str = "runsc", seconds: int = 120, extra_mods: list[Path] | None = None,
                 name: str | None = None, fetch_deps: bool = True, run_id: str | None = None,
                 on_progress=None, boot: int | None = None, clock_days: int = 0,
-                multiplayer: bool | None = None) -> dict[str, Any]:
+                multiplayer: bool | None = None, aot: bool = True, aot_train_dir: Path | None = None,
+                image_override: str | None = None) -> dict[str, Any]:
     """on_progress(phase, work_dir) is called when the run reaches a new phase (for the live view)."""
     def progress(phase: str, where: Path | None = None) -> None:
         if on_progress:
@@ -439,6 +565,8 @@ def run_sandbox(jar: Path, *, runtime: str = "runsc", seconds: int = 120, extra_
                 "game": {"started": False, "reachedTitle": False, "crash": "", "crashDetails": [],
                          "unsupportedLoader": name_}}
     image, mc, fits = choose_image(jar)
+    if image_override:
+        image, mc, fits = image_override, (mc or ""), True
     if not fits:
         need = mod_minecraft_dep(jar)
         have = ", ".join(available_versions()) or image_mc_version()
@@ -462,6 +590,8 @@ def run_sandbox(jar: Path, *, runtime: str = "runsc", seconds: int = 120, extra_
         for m in extra_mods or []:
             shutil.copy2(m, mods / m.name)
         progress("dependencies", work)
+        timings: dict[str, float] = {}
+        t_deps = time.time()
         deps_got, deps_missing = (fetch_dependencies(jar, mods, mc) if fetch_deps else ([], []))
         api_dir = work / "fabric-api"
         api_dir.mkdir()
@@ -469,6 +599,7 @@ def run_sandbox(jar: Path, *, runtime: str = "runsc", seconds: int = 120, extra_
         if fabric_api is not None:
             os.chmod(fabric_api, 0o444)
         os.chmod(api_dir, 0o555)
+        timings["dependencies"] = round(time.time() - t_deps, 1)
         for p in mods.iterdir():
             os.chmod(p, 0o444)
         os.chmod(mods, 0o555)
@@ -536,6 +667,17 @@ def run_sandbox(jar: Path, *, runtime: str = "runsc", seconds: int = 120, extra_
             multiplayer = os.environ.get("SANDBOX_MULTIPLAYER", "0") == "1"
         if clock_days:
             env["SB_CLOCK_DAYS"] = str(int(clock_days))
+        if os.environ.get("SANDBOX_QUIET_STOP", "1") == "1" and aot_train_dir is None:
+            env["SB_QUIET"] = os.environ.get("SANDBOX_QUIET_SECONDS", "60")
+        aot_mount: list[str] = []
+        if aot_train_dir is not None:
+            env["SB_AOT_TRAIN"] = "1"
+            aot_mount = ["-v", f"{aot_train_dir}:/sb/aot-out:rw"]
+        elif aot:
+            cache = aot_file(image)
+            if cache is not None:
+                aot_mount = ["-v", f"{cache}:/sb/aot/app.aot:ro"]
+                timings["aotCache"] = 1
         mp_host = re.sub(r"[^A-Za-z0-9.-]", "", os.environ.get("SANDBOX_MP_HOST", "mc.hypixel.net"))[:80] or "mc.hypixel.net"
         mp_args: list[str] = []
         if multiplayer:
@@ -560,13 +702,17 @@ def run_sandbox(jar: Path, *, runtime: str = "runsc", seconds: int = 120, extra_
                 "-v", f"{mods}:/sb/mods:ro", "-v", f"{work / 'ca-runner'}:/sb/ca:ro", "-v", f"{work / 'out'}:/sb/out:rw",
                 "-v", f"{work / 'key'}:/sb/key:rw",
                 *(["-v", f"{fabric_api}:/opt/mc/extra-mods/fabric-api.jar:ro"] if fabric_api is not None else []),
-                *env_args, image, "run")
+                *aot_mount, *env_args, image, "run")
+        timings["prepare"] = round(time.time() - started, 1)
+        t_run = time.time()
         progress("running", work)
         early = wait_runner(runner_name, work, canaries, aes_key, seconds + boot + 120 + (180 if multiplayer else 0))
         runner = runner_state(runner_name, canaries)
         if early:
             runner["stoppedEarly"] = early
         _docker("rm", "-f", runner_name, check=False)
+        timings["run"] = round(time.time() - t_run, 1)
+        t_an = time.time()
         progress("analysing", work)
         time.sleep(1)  # let the sinkhole write its last lines
         report = build_report(jar, work, canaries, seconds, time.time() - started, log_key=log_key, runner=runner,
@@ -584,6 +730,13 @@ def run_sandbox(jar: Path, *, runtime: str = "runsc", seconds: int = 120, extra_
             report["official"] = off
             sus, notes = official.findings(off)
             add_findings(report, sus=sus, notes=notes)
+        g = report.get("game") or {}
+        timings["boot"] = g.get("worldAt") or g.get("titleAt") or None
+        timings["analyse"] = round(time.time() - t_an, 1)
+        timings["total"] = round(time.time() - started, 1)
+        if (report.get("game") or {}).get("quietStop"):
+            timings["quietStop"] = 1
+        report["timings"] = timings
         return report
     finally:
         _docker("rm", "-f", runner_name, sink_name, check=False, timeout=60)
@@ -1435,6 +1588,7 @@ def build_report(jar: Path, work: Path, canaries: dict[str, str], seconds: int, 
                  "multiplayer": status.get("multiplayer") or "", "multiplayerError": status.get("multiplayerError", ""),
                  "bootSeconds": status.get("bootSeconds"), "titleAt": status.get("titleAt"), "worldAt": status.get("worldAt"),
                  "observedSeconds": status.get("observeSeconds"), "ranSeconds": status.get("ranSeconds"),
+                 "quietStop": status.get("quietStop"), "aotCache": status.get("aotCache"),
                  "crash": crash, "crashDetails": details, "gl": status.get("gl", ""),
                  "backend": status.get("backend", ""), "exitCode": status.get("exitCode"),
                  "player": {"actions": status.get("playerActions", 0), "chat": status.get("chatLines", 0),

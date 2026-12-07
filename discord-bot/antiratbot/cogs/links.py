@@ -143,7 +143,7 @@ class Links(commands.Cog):
             await scan.archive(interaction.guild, result, path, interaction.user)  # type: ignore[union-attr]
         if auto:
             await scan.enqueue(path, name, interaction.user, msg.channel, reply_to=msg,  # type: ignore[union-attr]
-                               source="/scan-url (auto)")
+                               source="/scan-url (auto)", priority=result.score)
 
     @commands.Cog.listener()
     async def on_message(self, message: discord.Message) -> None:

@@ -112,6 +112,92 @@ class ScanResult:
         return "clean"
 
 
+DAEMON_MAX_MB = 40          # bigger jars get a one-shot JVM with more memory
+DAEMON_MAX_REQUESTS = 400   # fresh JVM now and then (memory hygiene)
+DAEMON_IDLE = 15 * 60       # idle daemons are stopped to free RAM
+DAEMON_HEAP_MB = 1024
+
+
+class _Daemon:
+    """One long-running scanner JVM (java -jar antirat.jar --serve). Requests are answered one at a time."""
+
+    def __init__(self, scanner: "AntiRatScanner"):
+        self.scanner = scanner
+        self.proc: asyncio.subprocess.Process | None = None
+        self.lock = asyncio.Lock()
+        self.served = 0
+        self.last = time.monotonic()
+        self.key: tuple = ()
+        self.ids = 0
+
+    def alive(self) -> bool:
+        return self.proc is not None and self.proc.returncode is None
+
+    async def stop(self) -> None:
+        proc, self.proc = self.proc, None
+        if proc is None or proc.returncode is not None:
+            return
+        try:
+            proc.stdin.write(b"quit\t0\n")  # type: ignore[union-attr]
+            await asyncio.wait_for(proc.wait(), 3)
+        except Exception:
+            try:
+                proc.kill()
+            except ProcessLookupError:
+                pass
+
+    async def start(self) -> None:
+        sc = self.scanner
+        heap = int(os.environ.get("SCANNER_HEAP_MB", "0") or 0) or DAEMON_HEAP_MB
+        self.proc = await asyncio.create_subprocess_exec(
+            sc.java, f"-Xmx{heap}m", "-XX:+UseSerialGC", "-Djava.awt.headless=true", "-jar", str(sc.jar),
+            "--rules-cache", str(sc.rules_cache), "--serve",
+            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+            env={"PATH": os.environ.get("PATH", ""), "HOME": str(sc.dir), "LANG": "C.UTF-8"}, limit=64 * 1024 * 1024)
+        try:
+            first = await asyncio.wait_for(self.proc.stdout.readline(), 45)  # type: ignore[union-attr]
+        except asyncio.TimeoutError:
+            first = b""
+        if not first.startswith(b"ready\t"):
+            await self.stop()
+            raise RuntimeError("scanner jar has no --serve mode")
+        self.key, self.served, self.last = sc.daemon_key(), 0, time.monotonic()
+
+    async def request(self, cmd: str, *fields: str, timeout: float) -> dict[str, Any]:
+        async with self.lock:
+            if self.alive() and (self.key != self.scanner.daemon_key() or self.served >= DAEMON_MAX_REQUESTS):
+                await self.stop()  # new jar or new rules: start fresh
+            if not self.alive():
+                await self.start()
+            self.ids += 1
+            rid = str(self.ids)
+            line = "\t".join([cmd, rid, *fields]) + "\n"
+            if any("\t" in f or "\n" in f for f in fields):
+                raise RuntimeError("bad request")
+            assert self.proc and self.proc.stdin and self.proc.stdout
+            try:
+                self.proc.stdin.write(line.encode("utf-8"))
+                await self.proc.stdin.drain()
+                while True:
+                    raw = await asyncio.wait_for(self.proc.stdout.readline(), timeout)
+                    if not raw:
+                        raise RuntimeError("scanner stopped")
+                    got, _, payload = raw.decode("utf-8", "replace").rstrip("\n").partition("\t")
+                    if got == rid:
+                        break
+            except (asyncio.TimeoutError, RuntimeError, ConnectionError, OSError):
+                await self.stop()
+                raise
+            self.served += 1
+            self.last = time.monotonic()
+        if cmd == "ping":
+            return {"pong": payload == "pong"}
+        data = json.loads(payload)
+        if isinstance(data, dict) and "error" in data and "results" not in data and "entries" not in data:
+            raise RuntimeError("scanner: " + str(data["error"])[:300])
+        return data
+
+
 class AntiRatScanner:
     def __init__(self, data_dir: Path, repo: str):
         self.dir = data_dir
@@ -120,7 +206,13 @@ class AntiRatScanner:
         self.version_file = data_dir / "antirat.version"
         self.rules_cache = data_dir / "rules-cache"
         self.rules_cache.mkdir(parents=True, exist_ok=True)
-        self._sem = asyncio.Semaphore(2)
+        cpus = os.cpu_count() or 2
+        self.workers = max(1, min(8, int(os.environ.get("SCANNER_WORKERS", "0") or 0) or min(4, cpus)))
+        self._sem = asyncio.Semaphore(self.workers)
+        self._daemons = [_Daemon(self) for _ in range(self.workers)]
+        self._serve_ok: bool | None = None   # None = not tried with this jar yet
+        self._serve_jar = ""
+        self.stats = {"daemon": 0, "oneshot": 0, "ms": 0.0}
         self._blocklist: dict[str, str] = {}
         self._trusted: dict[str, dict[str, str]] = {}
         self._blocklist_time = 0.0
@@ -257,6 +349,58 @@ class AntiRatScanner:
     def available(self) -> bool:
         return self.jar.is_file() and bool(self.java)
 
+    def daemon_key(self) -> tuple:
+        """Changes when the jar or the downloaded rules change - daemons then restart with the new ones."""
+        def mt(p: Path) -> float:
+            try:
+                return p.stat().st_mtime
+            except OSError:
+                return 0.0
+        return (self.java, mt(self.jar), mt(self.rules_cache / "rules.bin"), mt(self.rules_cache / "rules.bin.sig"))
+
+    async def _via_daemon(self, cmd: str, *fields: str, timeout: float) -> dict[str, Any] | None:
+        """Answer from a running scanner JVM, or None (then the caller starts a one-shot JVM)."""
+        jar_id = f"{self.jar}:{self.daemon_key()[1]}"
+        if self._serve_jar != jar_id:
+            self._serve_jar, self._serve_ok = jar_id, None
+        if self._serve_ok is False or os.environ.get("SCANNER_DAEMON", "1") == "0":
+            return None
+        idle = [d for d in self._daemons if not d.lock.locked()]
+        free = next((d for d in idle if d.alive()), idle[0] if idle else self._daemons[0])  # warm JVMs first
+        try:
+            data = await free.request(cmd, *fields, timeout=timeout)
+            self._serve_ok = True
+            return data
+        except RuntimeError as ex:
+            if "no --serve mode" in str(ex):
+                self._serve_ok = False
+                log.info("scanner %s has no --serve mode - one JVM per scan", self.installed_version or "?")
+            else:
+                log.warning("scanner daemon: %s - falling back to a one-shot JVM", ex)
+            return None
+        except (asyncio.TimeoutError, OSError, ValueError) as ex:
+            log.warning("scanner daemon: %s - falling back to a one-shot JVM", type(ex).__name__)
+            return None
+
+    async def warm(self) -> None:
+        """Starts one scanner JVM in advance, so the first scan after a restart is fast too."""
+        if self.available():
+            async with self._sem:
+                try:
+                    await self._daemons[0].request("ping", timeout=60)
+                    self._serve_ok = True
+                except Exception as ex:
+                    log.debug("scanner warm-up: %s", ex)
+
+    async def stop_idle(self) -> None:
+        for d in self._daemons:
+            if d.alive() and not d.lock.locked() and time.monotonic() - d.last > DAEMON_IDLE:
+                await d.stop()
+
+    async def close(self) -> None:
+        for d in self._daemons:
+            await d.stop()
+
     async def _run(self, *args: str, timeout: int = 180, heap_mb: int = 768) -> dict[str, Any]:
         if not self.available():
             raise RuntimeError("scanner not ready (Java missing or AntiRat jar not downloaded yet)")
@@ -281,8 +425,18 @@ class AntiRatScanner:
         args = ["--json"] + ([] if modrinth else ["--no-modrinth"]) + [str(jar)]
         # big jars (modpacks with bundled libraries) need more time and memory
         mb = jar.stat().st_size / 1048576 if jar.exists() else 0
-        heap = int(os.environ.get("SCANNER_HEAP_MB", "0") or 0) or min(3072, max(768, int(768 + mb * 16)))
-        data = await self._run(*args, timeout=int(180 + mb * 3), heap_mb=heap)
+        t0 = time.monotonic()
+        data = None
+        if mb <= DAEMON_MAX_MB and self.available() and "\t" not in str(jar) and "\n" not in str(jar):
+            async with self._sem:
+                data = await self._via_daemon("scan", "1" if modrinth else "0", str(jar), timeout=int(120 + mb * 3))
+            if data is not None:
+                self.stats["daemon"] += 1
+        if data is None:
+            heap = int(os.environ.get("SCANNER_HEAP_MB", "0") or 0) or min(3072, max(768, int(768 + mb * 16)))
+            data = await self._run(*args, timeout=int(180 + mb * 3), heap_mb=heap)
+            self.stats["oneshot"] += 1
+        self.stats["ms"] = round((time.monotonic() - t0) * 1000, 1)
         if not data.get("results"):
             raise RuntimeError("scanner returned no result")
         r = data["results"][0]
@@ -304,7 +458,12 @@ class AntiRatScanner:
 
     async def blocklist(self) -> dict[str, str]:
         if time.monotonic() - self._blocklist_time > 600 or not self._blocklist:
-            data = await self._run("--json-blocklist", timeout=60)
+            data = None
+            if self.available():
+                async with self._sem:
+                    data = await self._via_daemon("blocklist", timeout=60)
+            if data is None:
+                data = await self._run("--json-blocklist", timeout=60)
             self._blocklist = {e["hash"]: e.get("note", "") for e in data.get("entries", [])}
             self._trusted = {t["hash"]: t for t in data.get("trusted", [])}  # older scanner jars have none
             self._blocklist_rules = int(data.get("rules", 0))

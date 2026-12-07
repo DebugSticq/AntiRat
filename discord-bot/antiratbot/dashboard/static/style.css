@@ -306,3 +306,11 @@ code { font-family: var(--mono); background: var(--panel2); padding: 1px 6px; bo
 .reqlist details.req summary::-webkit-details-marker { display: none; }
 .reqbody { display: grid; gap: 6px; margin-top: 8px; }
 .small { font-size: 12px; }
+
+/* run time phases */
+.phasebar { display: flex; height: 14px; border-radius: 7px; overflow: hidden; background: var(--line); margin: 6px 0; }
+.phaseseg { height: 100%; }
+.phaselegend { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 6px; }
+.phaselegend .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 5px; vertical-align: middle; }
+.ph-dep { background: #8a6fd1; } .ph-prep { background: #6b7280; } .ph-boot { background: #3b82f6; }
+.ph-obs { background: #43b560; } .ph-an { background: #f0be28; }

@@ -338,7 +338,7 @@ class FakeRun:
         self.verdicts = list(verdicts or [])
         self.variants = []
 
-    def __call__(self, jar, *, runtime, seconds, name, run_id, on_progress, clock_days=0, multiplayer=None):
+    def __call__(self, jar, *, runtime, seconds, name, run_id, on_progress, clock_days=0, multiplayer=None, aot=True):
         self.calls += 1
         self.variants.append((clock_days, multiplayer, seconds))
         if self.verdicts:

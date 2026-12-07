@@ -11,6 +11,7 @@ Used by the HTTP worker on the host (worker.py) and, when the bot can use Docker
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import logging
 import os
@@ -70,6 +71,19 @@ def _path(url: str) -> str:
     return (m.group(1) or "/") if m else "/"
 
 
+def auto_parallel(wanted: int) -> int:
+    """SANDBOX_PARALLEL, or (0 / unset) as many runs as the host can carry: a run uses about 2 CPU cores and
+    3-4.5 GB of memory."""
+    if wanted > 0:
+        return max(1, min(8, wanted))
+    cpus = os.cpu_count() or 2
+    try:
+        mem_gb = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 1024 ** 3
+    except (ValueError, OSError, AttributeError):
+        mem_gb = 8
+    return max(1, min(4, cpus // 2, int((mem_gb - 2) // 4.5)))
+
+
 class History:
     def __init__(self, path: Path):
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -79,18 +93,23 @@ class History:
         with self.lock:
             self.db.execute("PRAGMA journal_mode=WAL")
             self.db.executescript(SCHEMA)
+            cols = {r[1] for r in self.db.execute("PRAGMA table_info(runs)")}
+            if "code_hash" not in cols:  # added later: same code in a renamed/re-zipped jar
+                self.db.execute("ALTER TABLE runs ADD COLUMN code_hash TEXT")
+            self.db.execute("CREATE INDEX IF NOT EXISTS runs_code ON runs(code_hash)")
             self.db.commit()
 
     def add(self, run_id: str, sha: str, report: dict[str, Any], requester: dict[str, Any], started: float,
-            finished: float, cached_from: str | None = None) -> None:
+            finished: float, cached_from: str | None = None, code_hash: str = "") -> None:
         with self.lock:
             self.db.execute(
                 "INSERT OR REPLACE INTO runs (id, sha256, file, mod_name, verdict, summary, requester, started, finished,"
-                " seconds, engine, minecraft, cached_from, cacheable, report) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                " seconds, engine, minecraft, cached_from, cacheable, report, code_hash)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (run_id, sha, report.get("file", ""), report.get("modName", ""), report.get("verdict", ""),
                  report.get("summary", ""), json.dumps(requester or {}), started, finished, int(report.get("seconds", 0)),
                  report.get("engine", orchestrator.ENGINE), report.get("minecraft", ""), cached_from,
-                 0 if cached_from or report.get("verdict") == "failed" else 1, json.dumps(report)))
+                 0 if cached_from or report.get("verdict") == "failed" else 1, json.dumps(report), code_hash or None))
             self.db.commit()
 
     def cached(self, sha: str, max_age: float) -> sqlite3.Row | None:
@@ -98,6 +117,15 @@ class History:
             return self.db.execute(
                 "SELECT * FROM runs WHERE sha256=? AND engine=? AND cacheable=1 AND cached_from IS NULL AND finished>=? "
                 "ORDER BY finished DESC LIMIT 1", (sha, orchestrator.ENGINE, time.time() - max_age)).fetchone()
+
+    def cached_code(self, code: str, max_age: float) -> sqlite3.Row | None:
+        """A finished run of a jar with exactly the same code (other file name / zip / metadata)."""
+        if not code:
+            return None
+        with self.lock:
+            return self.db.execute(
+                "SELECT * FROM runs WHERE code_hash=? AND engine=? AND cacheable=1 AND cached_from IS NULL AND finished>=? "
+                "ORDER BY finished DESC LIMIT 1", (code, orchestrator.ENGINE, time.time() - max_age)).fetchone()
 
     def forget(self, sha: str) -> int:
         with self.lock:
@@ -262,7 +290,7 @@ class SandboxService:
             Path(os.environ.get("SANDBOX_STATE_DIR", state_default)),
             runtime=os.environ.get("SANDBOX_RUNTIME", "runsc"),
             max_seconds=max(30, min(600, int(num("SANDBOX_SECONDS", 120)))),
-            parallel=max(1, min(8, int(num("SANDBOX_PARALLEL", 1)))),
+            parallel=auto_parallel(int(num("SANDBOX_PARALLEL", 0))),
             queue_limit=int(num("SANDBOX_QUEUE", 10)),
             cache_days=num("SANDBOX_CACHE_DAYS", 30),
             keep_jar_days=num("SANDBOX_KEEP_JARS_DAYS", 14),
@@ -295,6 +323,22 @@ class SandboxService:
                 report["sha256"] = sha
                 self.history.add(rid, sha, report, requester, now, now, cached_from=row["id"])
                 return report
+        code = orchestrator.code_hash(io.BytesIO(data))  # type: ignore[arg-type]
+        if not fresh and self.cache_age > 0 and code:
+            row = self.history.cached_code(code, self.cache_age)
+            if row is not None and row["sha256"] != sha:
+                report = json.loads(row["report"])
+                report["file"] = display
+                report["cached"] = {"at": row["finished"], "runId": row["id"]}
+                report["sameCode"] = {"file": row["file"], "sha256": row["sha256"], "runId": row["id"]}
+                note = (f"Same code as {row['file']} (analysed {time.strftime('%Y-%m-%d', time.gmtime(row['finished']))}) "
+                        f"- only renamed or repacked, so that result is reused")
+                report["reasons"] = [{"level": "info", "weight": 0, "text": note}] + list(report.get("reasons") or [])
+                rid = uuid.uuid4().hex[:12]
+                report["runId"] = rid
+                report["sha256"] = sha
+                self.history.add(rid, sha, report, requester, now, now, cached_from=row["id"], code_hash=code)
+                return report
         rid = run_id or uuid.uuid4().hex[:12]
         jar_path = self.jars / f"{sha}.jar"
         if not jar_path.exists():
@@ -308,11 +352,12 @@ class SandboxService:
         started = time.time()
         try:
             report = self._attempt(jar_path, display, rid, info)
-            # a sandbox hiccup (Docker, boot timeout) is not the mod's fault: try once more
+            # a sandbox hiccup (Docker, boot timeout) is not the mod's fault: try once more (without the AOT cache,
+            # in case that was the problem)
             if self.retry and boot_failure(report):
                 info.update(phase="queued", note="second attempt after a start problem")
                 first = report
-                report = self._attempt(jar_path, display, rid, info)
+                report = self._attempt(jar_path, display, rid, info, aot=False)
                 report["retried"] = {"verdict": first.get("verdict"), "summary": first.get("summary", "")[:300]}
             testsuite = str((requester or {}).get("name", "")) == "testsuite"
             fingerprint = staticscan.fingerprint(jar_path)
@@ -330,13 +375,13 @@ class SandboxService:
                 self.live_runs.pop(rid, None)
         report["runId"] = rid
         report["sha256"] = sha
-        self.history.add(rid, sha, report, requester, started, time.time())
+        self.history.add(rid, sha, report, requester, started, time.time(), code_hash=code)
         self.runs_done += 1
         self.prune()
         return report
 
     def _attempt(self, jar_path: Path, display: str, rid: str, info: dict[str, Any], seconds: int | None = None,
-                 clock_days: int = 0, multiplayer: bool | None = None) -> dict[str, Any]:
+                 clock_days: int = 0, multiplayer: bool | None = None, aot: bool = True) -> dict[str, Any]:
         started = time.time()
         try:
             with self.sem:
@@ -350,7 +395,7 @@ class SandboxService:
                         info["work"] = str(work)
                 return orchestrator.run_sandbox(jar_path, runtime=self.runtime, seconds=seconds or info["seconds"],
                                                 name=display, run_id=rid, on_progress=progress, clock_days=clock_days,
-                                                multiplayer=multiplayer)
+                                                multiplayer=multiplayer, aot=aot)
         except Exception as ex:
             log.exception("run %s failed", rid)
             return {"file": display, "modName": display, "verdict": "failed", "seconds": int(time.time() - started),
@@ -539,6 +584,9 @@ def dashboard_stats(svc: "SandboxService", days: int = 30) -> dict[str, Any]:
     rows = svc.history.recent(days)
     per_day: dict[str, dict[str, Any]] = {}
     hosts, hooks, techs, files = collections.Counter(), collections.Counter(), collections.Counter(), {}
+    phase_sum: dict[str, list[float]] = collections.defaultdict(list)
+    flags = collections.Counter()
+    same_code = 0
     for r in rows:
         day = dt.datetime.fromtimestamp(r["started"] or 0).strftime("%Y-%m-%d")
         d = per_day.setdefault(day, {"day": day, "malicious": 0, "suspicious": 0, "nothing": 0, "failed": 0,
@@ -548,6 +596,8 @@ def dashboard_stats(svc: "SandboxService", days: int = 30) -> dict[str, Any]:
         f["count"] += 1
         if r["cached_from"]:
             d["cached"] += 1
+            if r["code_hash"] and '"sameCode"' in (r["report"] or ""):
+                same_code += 1
             continue
         d[r["verdict"] if r["verdict"] in d else "failed"] += 1
         try:
@@ -555,6 +605,14 @@ def dashboard_stats(svc: "SandboxService", days: int = 30) -> dict[str, Any]:
         except ValueError:
             rep = {}
         game = rep.get("game") or {}
+        tm = rep.get("timings") or {}
+        for k in ("dependencies", "prepare", "boot", "run", "analyse", "total"):
+            if isinstance(tm.get(k), (int, float)):
+                phase_sum[k].append(float(tm[k]))
+        if tm:
+            flags["timed"] += 1
+            flags["aot"] += bool(tm.get("aotCache"))
+            flags["quiet"] += bool(tm.get("quietStop"))
         boot = game.get("titleAt") or game.get("bootSeconds")
         if isinstance(boot, (int, float)) and boot > 0:
             d["boot"].append(boot)
@@ -586,6 +644,8 @@ def dashboard_stats(svc: "SandboxService", days: int = 30) -> dict[str, Any]:
                        "failedRate": round(d["failed"] / runs, 3) if runs else None,
                        "boot": round(sum(d["boot"]) / len(d["boot"]), 1) if d["boot"] else None,
                        "seconds": round(sum(d["seconds"]) / len(d["seconds"]), 1) if d["seconds"] else None})
+    phases = {k: round(sum(v) / len(v), 1) for k, v in phase_sum.items() if v}
+    phases.update({"runs": flags["timed"], "aotRuns": flags["aot"], "quietRuns": flags["quiet"], "sameCode": same_code})
     suite = None
     try:
         suite = json.loads((svc.state / "testsuite.json").read_text())
@@ -610,7 +670,7 @@ def dashboard_stats(svc: "SandboxService", days: int = 30) -> dict[str, Any]:
     return {"days": series,
             "top": {"hosts": hosts.most_common(10), "webhooks": hooks.most_common(10), "techniques": techs.most_common(12),
                     "files": sorted(files.values(), key=lambda f: (-f["count"], -(f["last"] or 0)))[:10]},
-            "testsuite": suite, "ops": ops,
+            "testsuite": suite, "ops": ops, "phases": phases,
             "health": {"load": [round(x, 2) for x in load], "cpus": os.cpu_count(), "memory": _meminfo(), "disk": disk_d,
                        "images": _docker_images(), "running": running, "waiting": svc.waiting(), "parallel": svc.parallel,
                        "queueLimit": svc.queue_limit, "storedJars": len(list(svc.jars.glob("*.jar")))},

@@ -148,7 +148,7 @@ EXACT: dict[str, str] = {
     "official file": "Originaldatei", "data sent": "gesendet", "hosts": "Hosts", "files read": "Dateien",
     "programs": "Programme", "on Modrinth": "auf Modrinth", "not on Modrinth": "nicht auf Modrinth",
     "blocklisted": "Blockliste", "Findings": "Funde", "Listed": "Gelistet", "Scan failed": "Scan fehlgeschlagen",
-    "Sandbox failed": "Sandbox fehlgeschlagen", "checked for": "geprüft für",
+    "Sandbox failed": "Sandbox fehlgeschlagen", "checked for": "geprüft für", "ready in": "fertig in",
 }
 _RX = re.compile("|".join(re.escape(k) for k in sorted(DE, key=len, reverse=True)))
 
