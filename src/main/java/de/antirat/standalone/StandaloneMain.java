@@ -3,10 +3,17 @@ package de.antirat.standalone;
 import de.antirat.AntiRatLog;
 import de.antirat.IssueReport;
 import de.antirat.Lang;
+import de.antirat.MiniJson;
 import de.antirat.RuleSet;
 import de.antirat.WebhookKiller;
 
 import java.awt.GraphicsEnvironment;
+import java.io.BufferedReader;
+import java.io.FileDescriptor;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -83,6 +90,11 @@ public final class StandaloneMain {
             utf8Out().println(JsonOutput.blocklist());
             return;
         }
+        if (!a.isEmpty() && a.get(0).equals("--serve")) {
+            AntiRatLog.setQuiet(true);
+            serve();
+            return;
+        }
         boolean cli = a.remove("--cli");
         if (cli || GraphicsEnvironment.isHeadless()) {
             System.exit(runCli(a, modrinth));
@@ -91,6 +103,43 @@ public final class StandaloneMain {
         AntiRatLog.initFile(log);
         AntiRatLog.setQuiet(true);
         ScannerWindow.open(modrinth);
+    }
+
+    /**
+     * Long-running mode for the Discord bot: the JVM and the rules stay loaded, so a scan takes milliseconds
+     * instead of a JVM start. One request per line on stdin (tab-separated), one answer per line on stdout:
+     * <pre>
+     *   scan &lt;id&gt; &lt;1|0 modrinth&gt; &lt;file.jar&gt;   -> &lt;id&gt; TAB {same JSON as --json}
+     *   blocklist &lt;id&gt;                          -> &lt;id&gt; TAB {same JSON as --json-blocklist}
+     *   ping &lt;id&gt;                               -> &lt;id&gt; TAB pong
+     * </pre>
+     * The first line is "ready TAB version". End of input (or "quit") stops it.
+     */
+    private static void serve() throws IOException {
+        PrintStream out = utf8Out();
+        // anything else that prints must not break the protocol
+        System.setOut(new PrintStream(new FileOutputStream(FileDescriptor.err), true, StandardCharsets.UTF_8));
+        BufferedReader in = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8));
+        out.println("ready\t" + IssueReport.version());
+        String line;
+        while ((line = in.readLine()) != null) {
+            String[] p = line.split("\t", 4);
+            if (p.length < 2) continue;
+            String id = p[1];
+            try {
+                switch (p[0]) {
+                    case "ping" -> out.println(id + "\tpong");
+                    case "scan" -> out.println(id + "\t" + (p.length < 4 ? "{\"error\":\"no file\"}"
+                            : JsonOutput.scan(List.of(p[3]), "1".equals(p[2]))));
+                    case "blocklist" -> out.println(id + "\t" + JsonOutput.blocklist());
+                    case "quit" -> { return; }
+                    default -> out.println(id + "\t{\"error\":\"unknown command\"}");
+                }
+            } catch (Throwable t) {
+                out.println(id + "\t{\"error\":" + MiniJson.quote(String.valueOf(t)) + "}");
+                if (t instanceof OutOfMemoryError) return; // the bot starts a fresh one
+            }
+        }
     }
 
     /** JSON is always UTF-8, whatever the console encoding is. */
@@ -108,6 +157,7 @@ public final class StandaloneMain {
                       --lang en|de|fr|es                        language
                   java -jar antirat.jar --json [--no-modrinth] <file.jar>...   scan single jars, print JSON
                   java -jar antirat.jar --json-blocklist   print the hash blocklist with notes as JSON
+                  java -jar antirat.jar --serve            keep running, answer scan requests on stdin (for the bot)
                       --rules-cache <folder>               use a downloaded, signed rules.bin from this folder
                   java -jar antirat.jar --keygen <folder>  create a key pair for signed rule updates
                   java -jar antirat.jar --encode rules.txt rules.bin
