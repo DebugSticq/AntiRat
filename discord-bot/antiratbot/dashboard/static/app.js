@@ -1210,7 +1210,7 @@ async function openReport(id) {
       h("span", { text: "SHA-256" }), h("span", { class: "mono wrap", text: item.sha256 }),
       h("span", { text: "Minecraft" }), h("span", { text: (r.minecraft || item.minecraft || "–") + " · engine " + (r.engine || item.engine || "?") }),
       h("span", { text: "Game" }), h("span", { text: [g.worldJoined ? (g.multiplayer ? `joined server ${g.multiplayer}` : "world joined") + (g.worldAt != null ? ` at ${g.worldAt}s` : "") : g.reachedTitle ? `title screen at ${g.titleAt ?? g.bootSeconds}s` : "did not reach the title screen",
-        g.observedSeconds ? `observed ${g.observedSeconds}s` : "", g.backend || "", g.multiplayerError ? `multiplayer failed: ${g.multiplayerError}` : ""].filter(Boolean).join(" · ") }),
+        g.observedSeconds ? `observed ${g.observedSeconds}s` : "", g.backend || "", g.server ? `server: ${g.server}${g.serverSeconds ? ` (${g.serverSeconds}s)` : ""}` : "", g.serverFallback ? `fallback: ${g.serverFallback}` : "", g.multiplayerError ? `multiplayer failed: ${g.multiplayerError}` : ""].filter(Boolean).join(" · ") }),
       h("span", { text: "Observer log" }), h("span", { class: obs.tampered ? "bad-text" : "", text: obs.signed ? (obs.intact ? `intact · ${obs.events} signed events` : "BROKEN: " + (obs.problems || []).join("; ")) : "unsigned" }),
       h("span", { text: "Session token" }), h("span", { text: tok.sent && tok.sent.length ? "SENT to " + tok.sent.map((s) => s.host).join(", ") : tok.read ? "read by " + (tok.readBy || []).join(", ") : "not touched" })),
     g.crash ? h("div", { class: "crash", text: g.crash + (g.crashDetails && g.crashDetails.length ? "\n" + g.crashDetails.join("\n") : "") }) : null,

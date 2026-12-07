@@ -681,7 +681,8 @@ def run_sandbox(jar: Path, *, runtime: str = "runsc", seconds: int = 120, extra_
         mp_host = re.sub(r"[^A-Za-z0-9.-]", "", os.environ.get("SANDBOX_MP_HOST", "mc.hypixel.net"))[:80] or "mc.hypixel.net"
         mp_args: list[str] = []
         if multiplayer:
-            env.update({"SB_MULTIPLAYER": "1", "SB_MP_HOST": mp_host})
+            env.update({"SB_MULTIPLAYER": "1", "SB_MP_HOST": mp_host,
+                        "SB_MP_SERVER": "vanilla" if os.environ.get("SANDBOX_MP_SERVER", "minestom") == "vanilla" else "minestom"})
             parent = mp_host.split(".", 1)[1] if mp_host.count(".") >= 2 else ""
             for h in {mp_host, parent} - {""}:
                 mp_args += ["--add-host", f"{h}:127.0.0.1"]
@@ -1586,6 +1587,8 @@ def build_report(jar: Path, work: Path, canaries: dict[str, str], seconds: int, 
         "game": {"started": started_ok, "reachedTitle": bool(status.get("reachedTitle")),
                  "worldJoined": bool(status.get("worldJoined")), "world": bool(status.get("world")),
                  "multiplayer": status.get("multiplayer") or "", "multiplayerError": status.get("multiplayerError", ""),
+                 "server": status.get("mpServer", ""), "serverFallback": status.get("mpFallback", ""),
+                 "serverSeconds": status.get("serverSeconds"), "serverChat": (status.get("serverChat") or [])[:20],
                  "bootSeconds": status.get("bootSeconds"), "titleAt": status.get("titleAt"), "worldAt": status.get("worldAt"),
                  "observedSeconds": status.get("observeSeconds"), "ranSeconds": status.get("ranSeconds"),
                  "quietStop": status.get("quietStop"), "aotCache": status.get("aotCache"),

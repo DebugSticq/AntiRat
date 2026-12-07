@@ -24,6 +24,17 @@ RUN ASM=$(find /opt/mc/libraries/org/ow2/asm/asm -name 'asm-*.jar' | sort | tail
  && mkdir -p /opt/sb/decoyimg && javac --release 21 -nowarn -d /opt/sb/decoyimg /build/DecoyImages.java \
  && (chmod -R a+rX /opt/mc/world-template 2>/dev/null || true)
 
+# Fake multiplayer server (Minestom) + ViaProxy for other game versions. Own stage: a failure here only means
+# the runner falls back to the vanilla server, and changes here do not rebuild the Minecraft layers.
+FROM ${JDK_IMAGE} AS fakeserver
+RUN apt-get update && apt-get install -y --no-install-recommends python3 maven ca-certificates && rm -rf /var/lib/apt/lists/*
+ARG MC_VERSION=26.3
+ARG MINESTOM_VERSION=auto
+ARG VIAPROXY_VERSION=3.4.14
+COPY fakeserver /build/fakeserver
+RUN python3 /build/fakeserver/prepare_fakeserver.py --mc "$MC_VERSION" --out /opt/fakeserver \
+      --minestom "$MINESTOM_VERSION" --viaproxy "$VIAPROXY_VERSION"
+
 FROM ${JDK_IMAGE}
 RUN apt-get update && apt-get install -y --no-install-recommends \
       python3 xvfb xauth xdotool tzdata mesa-utils libgl1 libgl1-mesa-dri libglx-mesa0 libegl1 libgbm1 libvulkan1 mesa-vulkan-drivers \
@@ -34,6 +45,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY --from=build /opt/mc /opt/mc
 COPY --from=build /opt/sb/observe.jar /opt/sb/observe.jar
 COPY --from=build /opt/sb/decoyimg /opt/sb/decoyimg
+COPY --from=fakeserver /opt/fakeserver /opt/fakeserver
 # the decoy pictures must render in this image (fonts, AWT) - fail the build rather than ship placeholders
 RUN java -Djava.awt.headless=true -cp /opt/sb/decoyimg DecoyImages /tmp/dimg-test \
       "abandon ability able about above absent absorb abstract absurd abuse access accident" Sommer2010! Player player@gmail.com 1 \

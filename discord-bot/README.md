@@ -185,10 +185,18 @@ Rats try not to be seen. The sandbox counters the usual tricks:
 
 * **World join.** The game joins a small prepared world (generated with the official server when the image is built).
   Many rats only start once a world or server is joined. The observation time starts when the game is ready.
-* **Server join (optional).** With `SANDBOX_MULTIPLAYER=1` the runner starts a local vanilla server (offline mode)
-  and the game joins it as `mc.hypixel.net` (`SANDBOX_MP_HOST`), for rats that only act on a server join or on
-  specific servers. Costs ~1.5 GB more memory and 20-60 s per run; if the server does not come up, the game joins the
-  singleplayer world instead and the report says why.
+* **Server join (optional).** With `SANDBOX_MULTIPLAYER=1` the runner starts a local server (offline mode, inside
+  the run's own container) and the game joins it as `mc.hypixel.net` (`SANDBOX_MP_HOST`), for rats that only act on a
+  server join or on specific servers. By default (`SANDBOX_MP_SERVER=minestom`) this is a small
+  [Minestom](https://github.com/Minestom/Minestom) server built into the image: it starts in a few seconds and looks
+  like the network (server brand, server list entry, SKYBLOCK scoreboard, tab list, chat; `/login` is answered).
+  The image build takes the newest Minestom release for the image's Minecraft version; if there is none yet, it takes
+  the newest one and starts [ViaProxy](https://github.com/ViaVersion/ViaProxy) (ViaVersion + ViaBackwards) in front
+  of it, so the game still joins. If Minestom or ViaProxy is missing or does not come up, the runner uses the
+  official vanilla server instead (`SANDBOX_MP_SERVER=vanilla` always does; 20-60 s per run). If no server comes up,
+  the game joins the singleplayer world and the report says why. The report and dashboard show which server was used.
+  Pin versions when building: `MINESTOM_VERSION=2026.12.07a-26.3 VIAPROXY_VERSION=3.4.14 ./build.sh`. Rebuild with
+  `docker build --no-cache` (or a new pin) to pick up a newer Minestom release.
 * **Deeper look at the mod.** Besides theft the report shows:
   - **spreading**: jars of other mods/launcher instances that changed during the run (decoy Prism, Modrinth App and
     CurseForge instances are planted), new jars, autostart via `schtasks`/registry/Startup folder, dropped programs;

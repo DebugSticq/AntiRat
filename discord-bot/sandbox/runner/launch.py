@@ -568,14 +568,136 @@ def pump(proc: subprocess.Popen, t0: float) -> None:
 
 
 SERVER_DIR = MC / "server"
+FAKESERVER = Path("/opt/fakeserver")
 SERVER_JOIN = re.compile(r"(\w{3,16}) joined the game")
 SERVER_KICK = re.compile(r"(?:lost connection|Disconnecting .*?):\s*(.+)$")
+FAKE_LINE = re.compile(r"^FAKESERVER (\w+) ?(.*)$")
+_server_procs: list[subprocess.Popen] = []
+_log_budget = [MAX_LOG // 5]
 
 
-def start_server(env: dict[str, str], world: bool) -> subprocess.Popen | None:
-    """Optional fake multiplayer join (SB_MULTIPLAYER=1): a local vanilla server (offline mode) the game joins under
-    a well-known server address (resolved to 127.0.0.1 via /etc/hosts). Many rats only act on a server join, some only
-    on specific servers. Returns the running server once it is ready, or None (the game then joins singleplayer)."""
+def _joined() -> None:
+    if status.get("startedAt") and not status["worldJoined"]:
+        status["worldJoined"] = True
+        status["worldAt"] = round(time.time() - status["startedAt"], 1)
+        status["phase"] = "world"
+        save_status()
+
+
+def _spawn(cmd: list[str], cwd: Path, tag: str, on_line, extra_env: dict[str, str] | None = None) -> subprocess.Popen:
+    """Starts one server process; its output goes (capped, shared budget) to server.log, each line to on_line."""
+    proc = subprocess.Popen(cmd, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                            env={**os.environ, **(extra_env or {})})
+    _server_procs.append(proc)
+
+    def pump_server() -> None:
+        with (OUT / "server.log").open("ab") as log:
+            for raw in iter(proc.stdout.readline, b""):
+                if _log_budget[0] > 0:
+                    log.write(f"[{tag}] ".encode() + raw)
+                    log.flush()
+                    _log_budget[0] -= len(raw)
+                on_line(raw.decode("utf-8", "replace").rstrip("\n"))
+    threading.Thread(target=pump_server, daemon=True, name=f"server-{tag}").start()
+    return proc
+
+
+def _wait(event: threading.Event, proc: subprocess.Popen, limit: float) -> bool:
+    t0 = time.time()
+    while not event.is_set() and proc.poll() is None and time.time() - t0 < limit:
+        time.sleep(0.2)
+    return event.is_set()
+
+
+def _port_open(port: int) -> bool:
+    import socket
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=1):
+            return True
+    except OSError:
+        return False
+
+
+def stop_servers() -> None:
+    for proc in _server_procs:
+        if proc.poll() is None:
+            proc.kill()
+
+
+def start_minestom(env: dict[str, str]) -> subprocess.Popen | None:
+    """The light fake server (Minestom, built into the image): brand, server list entry, SKYBLOCK scoreboard, tab
+    list, chat. Starts in a few seconds instead of a vanilla server's minute. When the image has no Minestom build
+    for this game version, ViaProxy (ViaVersion + ViaBackwards) sits in front of it and translates."""
+    try:
+        info = json.loads((FAKESERVER / "info.json").read_text())
+    except (OSError, ValueError):
+        status["mpFallback"] = "no Minestom server in this image"
+        return None
+    if not info.get("minestom") or not (FAKESERVER / "fakeserver.jar").is_file():
+        status["mpFallback"] = ("Minestom not built: " + "; ".join(info.get("errors") or ["unknown"]))[:200]
+        return None
+    direct = info.get("serverMc") == info.get("clientMc")
+    if not direct and not (FAKESERVER / "viaproxy.jar").is_file():
+        status["mpFallback"] = f"Minestom is for {info.get('serverMc')}, the game is {info.get('clientMc')}, no ViaProxy"
+        return None
+    port = 25565 if direct else 25566
+    ready, refused = threading.Event(), [""]
+
+    def on_line(line: str) -> None:
+        m = FAKE_LINE.match(line)
+        if not m:
+            return
+        kind, rest = m.group(1), m.group(2)
+        if kind == "READY":
+            ready.set()
+        elif kind == "JOIN":
+            _joined()
+        elif kind in ("COMMAND", "CHAT"):
+            status.setdefault("serverChat", []).append(f"{kind.lower()} {rest}"[:60])
+            del status["serverChat"][:-20]
+            save_status()
+    work = Path("/tmp/fakeserver")
+    work.mkdir(parents=True, exist_ok=True)
+    t0 = time.time()
+    proc = _spawn(["java", "-Xms64m", "-Xmx512m", "-XX:+UseSerialGC", "-XX:TieredStopAtLevel=1",
+                   "-cp", f"{FAKESERVER / 'fakeserver.jar'}:{FAKESERVER / 'lib'}/*", "de.antirat.fakeserver.FakeServer"],
+                  work, "minestom", on_line,
+                  {"FS_PORT": str(port), "FS_HOST": env.get("SB_MP_HOST") or "mc.hypixel.net"})
+    if not _wait(ready, proc, 60):
+        proc.kill()
+        status["mpFallback"] = f"Minestom not ready after {int(time.time() - t0)}s (exit {proc.poll()})"
+        return None
+    status["mpServer"] = f"Minestom {info['minestom']}"
+    if not direct:
+        vp_ready = threading.Event()
+
+        def on_vp(line: str) -> None:
+            if "Binding proxy server" in line:
+                vp_ready.set()
+            elif not status["worldJoined"] and re.search(r"(Exception|disconnected|kicked)", line, re.I):
+                refused[0] = refused[0] or line.strip()[:200]
+        vp_dir = Path("/tmp/viaproxy")
+        vp_dir.mkdir(parents=True, exist_ok=True)
+        vp = _spawn(["java", "-Xms64m", "-Xmx512m", "-XX:+UseSerialGC", "-DskipUpdateCheck", "-Djava.awt.headless=true",
+                     "-jar", str(FAKESERVER / "viaproxy.jar"), "cli", "--bind-address", "127.0.0.1:25565",
+                     "--target-address", f"127.0.0.1:{port}"], vp_dir, "viaproxy", on_vp, {"VP_RUN_DIR": str(vp_dir)})
+        ok = _wait(vp_ready, vp, 90)
+        t1 = time.time()
+        while ok and not _port_open(25565) and time.time() - t1 < 15:
+            time.sleep(0.3)
+        if not ok or not _port_open(25565):
+            vp.kill()
+            proc.kill()
+            status["mpFallback"] = (f"ViaProxy not ready (exit {vp.poll()})" + (": " + refused[0] if refused[0] else ""))[:200]
+            status.pop("mpServer", None)
+            return None
+        status["mpServer"] += f" + ViaProxy {info.get('viaproxy')} ({info.get('clientMc')} -> {info.get('serverMc')})"
+    status["serverSeconds"] = round(time.time() - t0, 1)
+    return proc
+
+
+def start_vanilla(world: bool) -> subprocess.Popen | None:
+    """The official dedicated server (offline mode). Heavier and slower to start, but always the exact game version."""
     jar = SERVER_DIR / "server.jar"
     if not jar.is_file():
         status["multiplayerError"] = "no dedicated server in this image"
@@ -599,41 +721,40 @@ def start_server(env: dict[str, str], world: bool) -> subprocess.Popen | None:
         "view-distance=3", "simulation-distance=3", "spawn-protection=0", "max-players=200", "spawn-monsters=false",
         "generate-structures=false", "max-tick-time=-1", "sync-chunk-writes=false", "enable-status=true",
         "prevent-proxy-connections=false"]) + "\n")
-    proc = subprocess.Popen(["java", "-Xms256m", "-Xmx1g", "-XX:+UseSerialGC", f"-DbundlerRepoDir={SERVER_DIR}",
-                             "-jar", str(jar), "--nogui"], cwd=work, stdin=subprocess.DEVNULL,
-                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     ready = threading.Event()
 
-    def pump_server() -> None:
-        written = 0
-        with (OUT / "server.log").open("wb") as log:
-            for raw in iter(proc.stdout.readline, b""):
-                if written < MAX_LOG // 5:
-                    log.write(raw)
-                    log.flush()
-                    written += len(raw)
-                line = raw.decode("utf-8", "replace")
-                if "Done (" in line:
-                    ready.set()
-                kick = SERVER_KICK.search(line)
-                if kick and not status["worldJoined"]:
-                    status["multiplayerError"] = ("the local server refused the game: " + kick.group(1).strip())[:200]
-                    save_status()
-                if status.get("startedAt") and not status["worldJoined"] and SERVER_JOIN.search(line):
-                    status["worldJoined"] = True
-                    status["worldAt"] = round(time.time() - status["startedAt"], 1)
-                    status["phase"] = "world"
-                    save_status()
-    threading.Thread(target=pump_server, daemon=True).start()
+    def on_line(line: str) -> None:
+        if "Done (" in line:
+            ready.set()
+        kick = SERVER_KICK.search(line)
+        if kick and not status["worldJoined"]:
+            status["multiplayerError"] = ("the local server refused the game: " + kick.group(1).strip())[:200]
+            save_status()
+        if SERVER_JOIN.search(line):
+            _joined()
     t0 = time.time()
-    while not ready.is_set() and proc.poll() is None and time.time() - t0 < 150:
-        time.sleep(0.5)
-    if not ready.is_set():
+    proc = _spawn(["java", "-Xms256m", "-Xmx1g", "-XX:+UseSerialGC", f"-DbundlerRepoDir={SERVER_DIR}",
+                   "-jar", str(jar), "--nogui"], work, "vanilla", on_line)
+    if not _wait(ready, proc, 150):
         proc.kill()
         status["multiplayerError"] = f"server not ready after {int(time.time() - t0)}s (exit {proc.poll()})"
         return None
+    status["mpServer"] = "vanilla"
     status["serverSeconds"] = round(time.time() - t0, 1)
     return proc
+
+
+def start_server(env: dict[str, str], world: bool) -> subprocess.Popen | None:
+    """Optional fake multiplayer join (SB_MULTIPLAYER=1): a local server (offline mode) the game joins under a
+    well-known address (resolved to 127.0.0.1 via /etc/hosts). Many rats only act on a server join, some only on
+    specific servers. SB_MP_SERVER=minestom (default) tries the light Minestom server first and falls back to the
+    vanilla server; =vanilla uses the vanilla server only. Returns the running server once it is ready, or None (the
+    game then joins singleplayer)."""
+    if env.get("SB_MP_SERVER", "minestom") != "vanilla":
+        proc = start_minestom(env)
+        if proc is not None:
+            return proc
+    return start_vanilla(world)
 
 
 def read_crash_report() -> None:
@@ -843,7 +964,7 @@ def main() -> int:
     if not status["reachedTitle"] and not status["crash"] and not stopped:
         status["crash"] = f"game exited early (code {proc.returncode})"
     if server:
-        server.kill()
+        stop_servers()
         server.wait()
     try:
         (OUT / "jars.json").write_text(json.dumps(diff_jars(jars_before, hash_jars())))
