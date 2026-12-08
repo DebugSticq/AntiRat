@@ -147,5 +147,31 @@ class Guard(unittest.TestCase):
         self.assertEqual(self.guard.watched, {})
 
 
+class AlarmSound(unittest.TestCase):
+    def test_wav(self):
+        import io as _io
+        import wave
+        from antiratbot import sounds
+        data = sounds.alarm_wav()
+        with wave.open(_io.BytesIO(data)) as w:
+            self.assertEqual((w.getnchannels(), w.getsampwidth(), w.getframerate()), (1, 2, 22050))
+            self.assertTrue(1.0 < w.getnframes() / w.getframerate() < 1.6)
+
+    def test_alarm_message(self):
+        from antiratbot.cogs.scan import alarm_message
+        from antiratbot.config import _audio_url
+        bot = SimpleNamespace(cfg=SimpleNamespace(alarm_sound=True, alarm_sound_url=""))
+        text, files = alarm_message(bot, "ping")
+        self.assertEqual(text, "ping")
+        self.assertEqual(files[0].filename, "antirat-alarm.wav")
+        bot.cfg.alarm_sound_url = "https://example.org/alarm.ogg"
+        self.assertEqual(alarm_message(bot, "ping"), ("ping\nhttps://example.org/alarm.ogg", []))
+        bot.cfg.alarm_sound = False
+        self.assertEqual(alarm_message(bot, "ping"), ("ping", []))
+        self.assertEqual(_audio_url("https://x.org/a.mp3?x=1"), "https://x.org/a.mp3?x=1")
+        self.assertEqual(_audio_url("http://x.org/a.mp3"), "")
+        self.assertEqual(_audio_url("https://x.org/page"), "")
+
+
 if __name__ == "__main__":
     unittest.main()

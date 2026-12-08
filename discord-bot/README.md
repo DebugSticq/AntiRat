@@ -44,6 +44,10 @@ without the picture. For malicious and suspicious mods the game screen is shown 
 expected end as a Discord timestamp: every member sees "in 3 minutes" in their own language, counting down without
 the bot editing the message.
 
+**Audible warning.** When the sandbox sees malicious behaviour, the ping reply carries a 1-second warning sound with a
+play button (synthesised by the bot, `ALARM_SOUND`). With `ALARM_SOUND_URL` (direct link to an .mp3/.ogg/.wav) the
+reply contains the link instead, and Discord shows its inline audio player.
+
 Automatic features:
 * every `.jar` and every download link to a jar (Discord, GitHub, Modrinth, CurseForge, GitLab, Codeberg, Dropbox) is
   scanned; dangerous files and links are removed

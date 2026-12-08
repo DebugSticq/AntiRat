@@ -30,6 +30,13 @@ def _int(name: str, default: int) -> int:
         return default
 
 
+def _audio_url(url: str) -> str:
+    """Direct https link to an audio file (Discord shows its inline player), else empty."""
+    url = url.strip()
+    path = url.split("?", 1)[0].lower()
+    return url if url.startswith("https://") and path.endswith((".mp3", ".ogg", ".wav", ".m4a", ".flac")) else ""
+
+
 def _invite(url: str) -> str:
     url = url.strip()
     return url if url.startswith(("https://discord.gg/", "https://discord.com/invite/")) else ""
@@ -60,6 +67,8 @@ class Config:
     dashboard_bind: str
     dashboard_port: int
     dashboard_url: str
+    alarm_sound: bool
+    alarm_sound_url: str
     dashboard_admins: tuple[int, ...]
     dashboard_tls_cert: str
     dashboard_tls_key: str
@@ -103,6 +112,8 @@ class Config:
             dashboard_bind=os.environ.get("DASHBOARD_BIND", "127.0.0.1").strip() or "127.0.0.1",
             dashboard_port=_int("DASHBOARD_PORT", 8080),
             dashboard_url=os.environ.get("DASHBOARD_URL", "").strip().rstrip("/"),
+            alarm_sound=_bool("ALARM_SOUND", True),
+            alarm_sound_url=_audio_url(os.environ.get("ALARM_SOUND_URL", "")),
             dashboard_admins=tuple(int(x) for x in os.environ.get("DASHBOARD_ADMINS", "").replace(" ", "").split(",")
                                    if x.isdigit()),
             dashboard_tls_cert=os.environ.get("DASHBOARD_TLS_CERT", "").strip(),

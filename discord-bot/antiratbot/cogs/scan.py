@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import logging
 import os
 import re
@@ -14,7 +15,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 
-from .. import apiextras, cards, embeds, i18n, results
+from .. import apiextras, cards, embeds, i18n, results, sounds
 from ..antirat import ScanResult, sha256_file
 from ..sandbox import Job, SandboxReport
 from ..theme import RED, e
@@ -32,6 +33,18 @@ PRIO_REQUEST = 15
 PRIO_REVIEW = 5
 NOT_HERE = (f"{e('info')} The sandbox report is posted by the bot itself, so it only runs where the bot is: on a "
             "server with AntiRat, or in a DM with the bot.")
+
+
+def alarm_message(bot: "AntiRatBot", text: str) -> tuple[str, list[discord.File]]:
+    """The ping for a malicious result with an audible warning (ALARM_SOUND): an audio link Discord plays inline
+    (ALARM_SOUND_URL) or the built-in sound as a small attachment."""
+    cfg = bot.cfg
+    if not cfg.alarm_sound:
+        return text, []
+    if cfg.alarm_sound_url:
+        return f"{text}\n{cfg.alarm_sound_url}", []
+    return text, [discord.File(io.BytesIO(sounds.alarm_wav()), filename="antirat-alarm.wav",
+                               description="AntiRat warning sound")]
 
 
 def is_jar(att: discord.Attachment) -> bool:
@@ -358,9 +371,10 @@ class Scan(commands.Cog):
                 await bot.media_guard.watch(sent, rebuild)
             # V2 messages have no text content, so a malicious result pings in a short reply
             if sent is not None and rep is not None and rep.verdict == "malicious":
+                text, files = alarm_message(bot, f"<@{job.user_id}> {e('danger')} "
+                                            + (i18n.tr("Malicious behaviour observed", lang) or ""))
                 try:
-                    await sent.reply(f"<@{job.user_id}> {e('danger')} " + i18n.tr("Malicious behaviour observed", lang),
-                                     mention_author=False)
+                    await sent.reply(text, files=files, mention_author=False)
                 except (discord.HTTPException, AttributeError):
                     pass
         if rep is not None:
