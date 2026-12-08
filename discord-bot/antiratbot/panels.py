@@ -11,7 +11,8 @@ from typing import TYPE_CHECKING
 
 import discord
 
-from . import embeds, i18n, results
+from . import apiextras, embeds, i18n, results
+from .apiextras import DISCORD_UPLOAD_MB
 from .theme import BLUE, BRAND, e, partial
 from .views import ReportModal
 
@@ -30,7 +31,8 @@ class ScanModal(discord.ui.Modal):
 
     def __init__(self, lang: str = "en") -> None:
         super().__init__(title=i18n.word("Check a mod", lang))
-        self.upload = discord.ui.FileUpload(custom_id="ar:scanfile", max_values=1)
+        # the file picker only offers .jar files (Discord checks the name only - the bot still checks the file)
+        self.upload = apiextras.FilteredFileUpload(custom_id="ar:scanfile", max_values=1)
         self.add_item(discord.ui.Label(text=i18n.word("Mod file (.jar)", lang),
                                        description=i18n.tr("Only you will see the result.", lang),
                                        component=self.upload))
@@ -70,8 +72,9 @@ def how_embed(sandbox: bool, max_mb: int) -> discord.Embed:
                            "browser data and fake wallets. If the mod steals and sends any of it, we see it.",
                      inline=False)
     em.add_field(name=f"{e('warn')} Good to know",
-                 value=f"Max {max_mb} MB per file. A clean result is an assessment, not a guarantee - only download "
-                       "mods from Modrinth, CurseForge or the author's GitHub.", inline=False)
+                 value=f"Upload up to {min(max_mb, DISCORD_UPLOAD_MB)} MB (Discord's limit without Nitro); bigger "
+                       f"files up to {max_mb} MB as a download link (`/scan-url`). A clean result is an assessment, not "
+                       "a guarantee - only download mods from Modrinth, CurseForge or the author's GitHub.", inline=False)
     return em
 
 

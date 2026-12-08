@@ -25,6 +25,21 @@ layout with one command. Everything uses slash commands.
 | `/profile` | Bot owner: sets the bot's banner (pixel art) and About Me text |
 | Right-click → Apps → **Scan with AntiRat** | Checks the jars and download links of any message, only you see the result |
 
+**Use it everywhere (user install).** In public mode `/invite` also offers *Use it everywhere*: people add AntiRat to
+their own apps, and `/scan`, `/scan-url`, `/hash` and right-click → **Scan with AntiRat** then work in DMs, group
+DMs and on servers without the bot - where rats are usually sent ("try my mod"). Switch on *User Install* in the
+Developer Portal (Installation) for this; without it the bot syncs as before and says so in the log
+(`USER_INSTALL=false` turns it off). Where the bot itself is not present, Discord may show results only to the person
+who asked, and sandbox runs need a server with the bot or a DM with the bot (the report is posted later).
+
+**File picker filter.** `/scan`, `/sandbox` and the upload form only offer `.jar` files (Discord checks the name;
+the bot still checks every file). Uploads are limited to 20 MB by Discord without Nitro - bigger jars (up to
+`MAX_JAR_MB`) work as a download link with `/scan-url`.
+
+**Flagged pictures.** Mod icons and sandbox game screens come from the mod. If Discord's content scanning flags one
+as explicit, gore or self-harm (sometimes minutes after posting), the bot replaces the card with the same card
+without the picture.
+
 Automatic features:
 * every `.jar` and every download link to a jar (Discord, GitHub, Modrinth, CurseForge, GitLab, Codeberg, Dropbox) is
   scanned; dangerous files and links are removed

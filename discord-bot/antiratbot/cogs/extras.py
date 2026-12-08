@@ -14,9 +14,9 @@ import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 
-from .. import cards, i18n, panels, results
+from .. import apiextras, cards, embeds, i18n, panels, results
 from ..antirat import ScanResult
-from ..theme import BLUE, e, plural
+from ..theme import BLUE, RED, e, plural
 
 if TYPE_CHECKING:
     from ..bot import AntiRatBot
@@ -27,6 +27,7 @@ log = logging.getLogger("antirat.extras")
 ABOUT = ("AntiRat checks Minecraft mods for rats - mods that steal Minecraft, Discord and browser accounts.\n"
          "Drop a .jar or use /scan · suspicious mods run in an isolated sandbox · /report a rat · /hacked if you "
          "were ratted.")
+MENU_PER_MINUTE = 4
 ARCHIVE_TAG = {"rat": "Known rat", "suspicious": "Suspicious", "malicious": "Sandbox: malicious",
                "sbx-suspicious": "Sandbox: suspicious", "nothing": "Sandbox: nothing", "failed": "Inconclusive"}
 
@@ -35,6 +36,7 @@ class Extras(commands.Cog):
     def __init__(self, bot: "AntiRatBot"):
         self.bot = bot
         self.presence_i = 0
+        self.menu_uses: dict[int, list[float]] = {}  # user id -> recent "Scan with AntiRat" uses
         self.ctx_menu = app_commands.ContextMenu(name="Scan with AntiRat", callback=self.scan_message)
         self.bot.tree.add_command(self.ctx_menu)
         self.presence.start()
@@ -70,28 +72,51 @@ class Extras(commands.Cog):
         jars = [a for a in message.attachments if is_jar(a)][:3]
         urls = [u.rstrip(".,)>") for u in URL.findall(message.content or "")]
         urls = [u for u in urls if looks_like_jar_link(u)][:2] if links is not None and self.bot.cfg.link_scan else []
+        guild = apiextras.guild_of(self.bot, interaction)  # None in DMs and where AntiRat only runs as a user app
         if not jars and not urls:
             await interaction.response.send_message(
                 f"{e('info')} " + (i18n.tr("That message has no .jar file or download link to check.",
-                                           i18n.lang_of(self.bot, interaction.guild)) or ""), ephemeral=True)
+                                           i18n.lang_of(self.bot, guild)) or ""), ephemeral=True)
             return
+        now = time.time()
+        recent = [t for t in self.menu_uses.get(interaction.user.id, []) if now - t < 60]
+        if len(recent) >= MENU_PER_MINUTE:
+            await interaction.response.send_message(
+                f"{e('queue')} Slow down - try again in {int(60 - (now - recent[0])) + 1}s.", ephemeral=True)
+            return
+        self.menu_uses[interaction.user.id] = recent + [now]
+        if len(self.menu_uses) > 5000:
+            self.menu_uses = {k: v for k, v in self.menu_uses.items() if now - v[-1] < 60}
         await interaction.response.defer(ephemeral=True, thinking=True)
         ctx = scan_ctx(interaction.user, interaction.channel, "context menu")
         for att in jars:
             try:
                 result, path = await scan.scan_attachment(att, ctx)  # type: ignore[union-attr]
-                view, atts = await scan.result_view(result, interaction.user, path, interaction.guild)  # type: ignore[union-attr]
+                view, atts = await scan.result_view(result, interaction.user, path, guild)  # type: ignore[union-attr]
+                await self._menu_alarm(guild, interaction, message, att.filename, result)
             except Exception as ex:
-                view, atts = scan.error_view(att.filename, str(ex), interaction.guild), []  # type: ignore[union-attr]
+                view, atts = scan.error_view(att.filename, str(ex), guild), []  # type: ignore[union-attr]
             await interaction.followup.send(view=view, files=results.as_files(atts), ephemeral=True)
         for url in urls:
             try:
                 result, path, _ = await links.scan_url(url, ctx)  # type: ignore[union-attr]
-                view, atts = await scan.result_view(result, interaction.user, path, interaction.guild,  # type: ignore[union-attr]
+                view, atts = await scan.result_view(result, interaction.user, path, guild,  # type: ignore[union-attr]
                                                     source=f"<{url[:200]}>")
+                await self._menu_alarm(guild, interaction, message, url[:80], result)
             except Exception as ex:
-                view, atts = scan.error_view(url[:80], str(ex), interaction.guild), []  # type: ignore[union-attr]
+                view, atts = scan.error_view(url[:80], str(ex), guild), []  # type: ignore[union-attr]
             await interaction.followup.send(view=view, files=results.as_files(atts), ephemeral=True)
+
+    async def _menu_alarm(self, guild: discord.Guild | None, interaction: discord.Interaction,
+                          message: discord.Message, label: str, result) -> None:
+        """A dangerous jar found with the menu goes to the server's mod log (only where the bot is a member)."""
+        scan = self.bot.get_cog("Scan")
+        if guild is None or scan is None or not scan.dangerous(result):  # type: ignore[union-attr]
+            return
+        await self.bot.log_to(guild, "modlog", embeds.log_embed(
+            f"{e('danger')} Dangerous jar found with Scan with AntiRat",
+            f"{interaction.user.mention} checked a message of {message.author.mention}: **{label}** "
+            f"({result.score} pts) - {message.jump_url}\n`{result.sha256}`", RED))
 
     # ------------------------------------------------------------------------------- archive
     def _forum(self, guild: discord.Guild) -> discord.ForumChannel | None:
@@ -99,7 +124,7 @@ class Extras(commands.Cog):
         return ch if isinstance(ch, discord.ForumChannel) else None
 
     async def _post(self, guild: discord.Guild, sha: str, title: str, tag_key: str,
-                    view: discord.ui.LayoutView, atts: list[tuple[str, bytes]]) -> None:
+                    view: discord.ui.LayoutView, atts: list[tuple[str, bytes]], rebuild=None) -> None:
         """One forum post per file: the first result opens it, later results (sandbox, rescans) are added."""
         forum = self._forum(guild)
         if forum is None or not sha:
@@ -118,7 +143,10 @@ class Extras(commands.Cog):
             if isinstance(thread, discord.Thread):
                 if thread.archived:
                     await thread.edit(archived=False)
-                await thread.send(view=view, files=results.as_files(atts), allowed_mentions=discord.AllowedMentions.none())
+                sent = await thread.send(view=view, files=results.as_files(atts),
+                                         allowed_mentions=discord.AllowedMentions.none())
+                if rebuild is not None:
+                    await self.bot.media_guard.watch(sent, rebuild)
                 if tag and tag not in thread.applied_tags:
                     await thread.edit(applied_tags=(list(thread.applied_tags) + [tag])[-5:])
                 return
@@ -126,6 +154,8 @@ class Extras(commands.Cog):
                                                 applied_tags=[tag] if tag else [],
                                                 allowed_mentions=discord.AllowedMentions.none())
             self.bot.store.set("guilds", str(guild.id), "archive", sha[:64], value=created.thread.id)
+            if rebuild is not None:
+                await self.bot.media_guard.watch(created.message, rebuild)
         except discord.HTTPException as ex:
             log.warning("archive post in %s: %s", guild.id, ex)
 
@@ -134,7 +164,11 @@ class Extras(commands.Cog):
         scan = self.bot.get_cog("Scan")
         view, atts = await scan.result_view(result, None, path, guild)  # type: ignore[union-attr]  # no uploader name
         name = result.name or result.file
-        await self._post(guild, result.sha256, f"{name} · {result.sha256[:8]}", result.verdict, view, atts)
+
+        async def rebuild():  # same card without the mod icon (if Discord flags it)
+            v, a = await scan.result_view(result, None, None, guild)  # type: ignore[union-attr]
+            return v, results.as_files(a)
+        await self._post(guild, result.sha256, f"{name} · {result.sha256[:8]}", result.verdict, view, atts, rebuild)
 
     async def archive_sandbox(self, guild: discord.Guild, rep: "SandboxReport", screen: bytes | None = None,
                               icon: bytes | None = None) -> None:
@@ -144,7 +178,11 @@ class Extras(commands.Cog):
         lang = i18n.lang_of(self.bot, guild)
         view, atts = await asyncio.to_thread(results.sandbox_layout, self.bot, rep, lang=lang, screen=screen, icon=icon)
         key = "sbx-suspicious" if rep.verdict == "suspicious" else rep.verdict
-        await self._post(guild, sha, f"{rep.mod_name} · {sha[:8]}", key, view, atts)
+
+        async def rebuild():  # same card without the game screen and mod icon (if Discord flags them)
+            v, a = await asyncio.to_thread(results.sandbox_layout, self.bot, rep, lang=lang, screen=None, icon=None)
+            return v, results.as_files(a)
+        await self._post(guild, sha, f"{rep.mod_name} · {sha[:8]}", key, view, atts, rebuild)
 
     # ------------------------------------------------------------------------------- weekly digest
     def digest_embed(self, guild: discord.Guild, now: float) -> discord.Embed | None:

@@ -11,9 +11,10 @@ import aiohttp
 import discord
 from discord.ext import commands
 
-from . import __version__, theme
+from . import __version__, apiextras, theme
 from .antirat import AntiRatScanner
 from .config import Config
+from .mediaguard import MediaGuard
 from .results import DetailsButton, DetailsStore
 from .sandbox import SandboxManager
 from .scanlog import ScanLog
@@ -48,6 +49,7 @@ class AntiRatBot(commands.Bot):
         self.uploads = cfg.data_dir / "uploads"
         self.uploads.mkdir(parents=True, exist_ok=True)
         self.details = DetailsStore(cfg.data_dir / "details")
+        self.media_guard = MediaGuard(self)
         self.http_session: aiohttp.ClientSession | None = None
         self.started = time.time()
 
@@ -84,13 +86,14 @@ class AntiRatBot(commands.Bot):
                 await self.dashboard.start()
             except Exception as ex:  # a taken port must not stop the bot
                 log.error("Dashboard could not start: %s", ex)
+        apiextras.apply(self.tree)
         if self.cfg.public_mode:
             # Global commands for every server; remove old guild copies so the home server shows no duplicates.
             if self.cfg.guild_id:
                 home = discord.Object(id=self.cfg.guild_id)
                 self.tree.clear_commands(guild=home)
                 await self.tree.sync(guild=home)
-            synced = await self.tree.sync()
+            synced = await self._sync_global()
             log.info("Public mode: synced %d global commands (can take up to an hour to show up)", len(synced))
         elif self.cfg.guild_id:
             guild = discord.Object(id=self.cfg.guild_id)
@@ -98,8 +101,22 @@ class AntiRatBot(commands.Bot):
             synced = await self.tree.sync(guild=guild)
             log.info("Synced %d commands to guild %s", len(synced), self.cfg.guild_id)
         else:
-            synced = await self.tree.sync()
+            synced = await self._sync_global()
             log.info("Synced %d global commands (can take up to an hour to show up)", len(synced))
+
+    async def _sync_global(self) -> list:
+        """Global sync; with USER_INSTALL the scan commands also work as a user-installed app (DMs, group DMs,
+        servers without the bot). If Discord refuses that, sync without it."""
+        n = apiextras.set_user_install(self.tree.get_commands(), self.cfg.user_install)
+        try:
+            return await self.tree.sync()
+        except discord.HTTPException as ex:
+            if not n:
+                raise
+            log.warning("User install refused by Discord (%s) - switch on 'User Install' in the Developer Portal "
+                        "(Installation). Syncing without it.", ex)
+            apiextras.set_user_install(self.tree.get_commands(), False)
+            return await self.tree.sync()
 
     async def _sync_emojis(self) -> None:
         """Uploads the custom emojis as application emojis (owned by the bot, usable in every server)."""
@@ -116,6 +133,9 @@ class AntiRatBot(commands.Bot):
                 except discord.HTTPException as e:
                     log.warning("Could not upload emoji %s: %s", png.stem, e)
         theme.set_emojis(list(existing.values()))
+
+    async def on_raw_message_edit(self, payload: discord.RawMessageUpdateEvent) -> None:
+        await self.media_guard.on_raw_edit(payload)
 
     async def on_ready(self) -> None:
         log.info("Logged in as %s (%s) in %d server(s)", self.user, self.user.id if self.user else "?", len(self.guilds))

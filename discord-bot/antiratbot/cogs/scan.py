@@ -14,7 +14,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 
-from .. import cards, embeds, i18n, results
+from .. import apiextras, cards, embeds, i18n, results
 from ..antirat import ScanResult, sha256_file
 from ..sandbox import Job, SandboxReport
 from ..theme import RED, e
@@ -30,6 +30,8 @@ KEEP_UPLOADS = 2 * 3600
 # someone who asked for a run explicitly is in between, review requests come last.
 PRIO_REQUEST = 15
 PRIO_REVIEW = 5
+NOT_HERE = (f"{e('info')} The sandbox report is posted by the bot itself, so it only runs where the bot is: on a "
+            "server with AntiRat, or in a DM with the bot.")
 
 
 def is_jar(att: discord.Attachment) -> bool:
@@ -57,6 +59,20 @@ class Scan(commands.Cog):
     def cog_unload(self) -> None:
         self.cleanup.cancel()
         self.live_loop.cancel()
+
+    async def send_result(self, send, result: ScanResult, user: discord.abc.User | None, path: Path | None,
+                          guild: discord.Guild | None, **kw):
+        """Sends a result card (send = followup.send / reply / channel.send) and watches it: if Discord flags the
+        mod icon as explicit or violent, the card is replaced by one without it."""
+        view, atts = await self.result_view(result, user, path, guild, **kw)
+        msg = await send(view=view, files=results.as_files(atts))
+
+        async def rebuild():
+            v, a = await self.result_view(result, user, None, guild, **kw)
+            return v, results.as_files(a)
+        if msg is not None and not getattr(getattr(msg, "flags", None), "ephemeral", False):
+            await self.bot.media_guard.watch(msg, rebuild)
+        return msg
 
     # ------------------------------------------------------------------------------- result cards
     async def result_view(self, result: ScanResult, user: discord.abc.User | None, path: Path | None,
@@ -169,24 +185,27 @@ class Scan(commands.Cog):
             await interaction.response.send_message(f"{e('warn')} Please attach a `.jar` file.", ephemeral=True)
             return
         await interaction.response.defer(ephemeral=private, thinking=True)
+        guild = apiextras.guild_of(self.bot, interaction)       # None where the bot only runs as a user app
+        present = apiextras.bot_present(self.bot, interaction)  # can it post the sandbox report here later?
         try:
             result, path = await self.scan_attachment(file, scan_ctx(interaction.user, interaction.channel, "/scan"))
         except Exception as ex:
-            await interaction.followup.send(view=self.error_view(file.filename, str(ex), interaction.guild),
-                                            ephemeral=private)
+            await interaction.followup.send(view=self.error_view(file.filename, str(ex), guild), ephemeral=private)
             return
-        auto = self.wants_sandbox(result) and not private  # private results can't receive a late report
+        auto = self.wants_sandbox(result) and not private and present  # private results can't receive a late report
         note = "Queued automatically - the report follows below." if auto else ""
-        view, atts = await self.result_view(result, interaction.user, path, interaction.guild, note=note,
-                                            sandbox_button=not auto)
-        msg = await interaction.followup.send(view=view, files=results.as_files(atts), ephemeral=private, wait=True)
+
+        async def send(**kw):
+            return await interaction.followup.send(ephemeral=private, wait=True, **kw)
+        msg = await self.send_result(send, result, interaction.user, path, guild, note=note,
+                                     sandbox_button=not auto and present)
         if not private:
-            await self.archive(interaction.guild, result, path, interaction.user)
+            await self.archive(guild, result, path, interaction.user)
         if auto:
             await self.enqueue(path, result.name or file.filename, interaction.user, msg.channel, reply_to=msg,
                                source="/scan (auto)", priority=result.score)
-        if self.dangerous(result) and interaction.guild:
-            await self.bot.log_to(interaction.guild, "modlog", embeds.log_embed(
+        if self.dangerous(result) and guild:
+            await self.bot.log_to(guild, "modlog", embeds.log_embed(
                 f"{e('danger')} Dangerous jar scanned", f"{interaction.user.mention} scanned **{file.filename}** "
                 f"({result.score} pts) in {interaction.channel.mention if interaction.channel else '?'}\n"
                 f"`{result.sha256}`", RED))
@@ -200,6 +219,9 @@ class Scan(commands.Cog):
             return
         if not is_jar(file):
             await interaction.response.send_message(f"{e('warn')} Please attach a `.jar` file.", ephemeral=True)
+            return
+        if not apiextras.bot_present(self.bot, interaction):
+            await interaction.response.send_message(NOT_HERE, ephemeral=True)
             return
         ok, wait = self.bot.sandbox.allowed(interaction.user.id, self.bot.is_staff(interaction.user))
         if not ok:
@@ -218,6 +240,9 @@ class Scan(commands.Cog):
     async def sandbox_button(self, interaction: discord.Interaction, sha: str) -> None:
         if not self.bot.sandbox.enabled:
             await interaction.response.send_message(f"{e('warn')} The sandbox is not enabled.", ephemeral=True)
+            return
+        if not apiextras.bot_present(self.bot, interaction):
+            await interaction.response.send_message(NOT_HERE, ephemeral=True)
             return
         path = self.bot.uploads / f"{sha}.jar"
         if not path.is_file():
@@ -305,6 +330,13 @@ class Scan(commands.Cog):
                                                  icon=icon, key=job.id)
         if ch is not None:
             sent = None
+            if rep is not None and (screen or icon):
+                async def rebuild():
+                    v, a = await asyncio.to_thread(results.sandbox_layout, bot, rep, lang=lang, screen=None, icon=None,
+                                                   key=job.id)
+                    return v, results.as_files(a)
+            else:
+                rebuild = None
             try:
                 if job.status_id:
                     sent = await ch.get_partial_message(job.status_id).edit(
@@ -316,6 +348,8 @@ class Scan(commands.Cog):
                     sent = await ch.send(view=view, files=results.as_files(atts))
                 except discord.HTTPException as ex:
                     log.warning("sandbox result not posted: %s", ex)
+            if sent is not None and rebuild is not None:
+                await bot.media_guard.watch(sent, rebuild)
             # V2 messages have no text content, so a malicious result pings in a short reply
             if sent is not None and rep is not None and rep.verdict == "malicious":
                 try:
@@ -363,13 +397,14 @@ class Scan(commands.Cog):
             auto = self.wants_sandbox(result)
             note = "Queued automatically - the report follows below." if auto else ""
             notice = embeds.removed_notice(result, message.author) if removed else ""
-            view, atts = await self.result_view(result, message.author, path, message.guild, note=note, notice=notice,
-                                                sandbox_button=not auto)
             if removed:
-                out = await message.channel.send(view=view, files=results.as_files(atts),
-                                                 allowed_mentions=discord.AllowedMentions.none())
+                async def send(**kw):
+                    return await message.channel.send(allowed_mentions=discord.AllowedMentions.none(), **kw)
             else:
-                out = await message.reply(view=view, files=results.as_files(atts), mention_author=False)
+                async def send(**kw):
+                    return await message.reply(mention_author=False, **kw)
+            out = await self.send_result(send, result, message.author, path, message.guild, note=note, notice=notice,
+                                         sandbox_button=not auto)
             await self.archive(message.guild, result, path, message.author)
             if auto:
                 await self.enqueue(path, result.name or att.filename, message.author, message.channel, reply_to=out,

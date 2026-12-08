@@ -53,6 +53,7 @@ class Config:
     sandbox_parallel: int
     virustotal_key: str
     link_scan: bool
+    user_install: bool
     public_mode: bool
     community_invite: str
     dashboard_enabled: bool
@@ -94,6 +95,7 @@ class Config:
             sandbox_secret=os.environ.get("SANDBOX_SECRET", "").strip(),
             virustotal_key=os.environ.get("VIRUSTOTAL_API_KEY", "").strip(),
             link_scan=_bool("LINK_SCAN", True),
+            user_install=_bool("USER_INSTALL", True),
             public_mode=_bool("PUBLIC_MODE", False),
             community_invite=_invite(os.environ.get("COMMUNITY_INVITE", "https://discord.gg/ySzwkwPMbE")),
             sandbox_parallel=max(1, min(8, _int("SANDBOX_PARALLEL", 1))),

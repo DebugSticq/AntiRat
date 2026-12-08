@@ -378,7 +378,8 @@ def reviews_info_embed(github_repo: str) -> discord.Embed:
     return em
 
 
-def invite_embed(bot_user: discord.abc.User | None, add_url: str | None, community: str) -> discord.Embed:
+def invite_embed(bot_user: discord.abc.User | None, add_url: str | None, community: str,
+                 app_url: str | None = None) -> discord.Embed:
     em = discord.Embed(colour=BRAND, title=f"{e('invite')}  AntiRat everywhere",
                        description="Protect your own server: the bot scans every jar people post, removes known rats, "
                                    "stops leaked tokens and webhooks, and runs suspicious mods in an isolated sandbox.")
@@ -386,6 +387,10 @@ def invite_embed(bot_user: discord.abc.User | None, add_url: str | None, communi
         em.add_field(name=f"{e('server')} Add the bot", value="Works without setup - drop a `.jar` or use `/scan`. "
                                                              "Results show a link to the AntiRat community.",
                      inline=False)
+    if app_url:
+        em.add_field(name=f"{e('scan')} Use it everywhere", value="Add AntiRat to *your apps*: `/scan` and "
+                                                               "right-click → Apps → **Scan with AntiRat** then work "
+                                                               "in DMs and on servers without the bot.", inline=False)
     if community:
         em.add_field(name=f"{e('chat')} AntiRat community", value="Help after a rat, review requests, release news.",
                      inline=False)

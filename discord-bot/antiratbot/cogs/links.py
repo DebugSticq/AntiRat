@@ -18,7 +18,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from .. import embeds, results
+from .. import apiextras, embeds
 from ..antirat import sha256_file
 from ..theme import RED, e
 
@@ -127,20 +127,24 @@ class Links(commands.Cog):
     async def scan_url_cmd(self, interaction: discord.Interaction, url: str, private: bool = False) -> None:
         await interaction.response.defer(ephemeral=private, thinking=True)
         scan = self.bot.get_cog("Scan")
+        guild = apiextras.guild_of(self.bot, interaction)
+        present = apiextras.bot_present(self.bot, interaction)
         try:
             from .scan import scan_ctx
             result, path, name = await self.scan_url(url.strip(), scan_ctx(interaction.user, interaction.channel, "/scan-url"))
         except Exception as ex:
-            await interaction.followup.send(view=scan.error_view(url[:80], str(ex), interaction.guild),  # type: ignore[union-attr]
+            await interaction.followup.send(view=scan.error_view(url[:80], str(ex), guild),  # type: ignore[union-attr]
                                             ephemeral=private)
             return
-        auto = scan.wants_sandbox(result) and not private  # type: ignore[union-attr]
+        auto = scan.wants_sandbox(result) and not private and present  # type: ignore[union-attr]
         note = "Queued automatically - the report follows below." if auto else ""
-        view, atts = await scan.result_view(result, interaction.user, path, interaction.guild, note=note,  # type: ignore[union-attr]
-                                            source=f"<{url[:200]}>", sandbox_button=not auto)
-        msg = await interaction.followup.send(view=view, files=results.as_files(atts), ephemeral=private, wait=True)
+
+        async def send(**kw):
+            return await interaction.followup.send(ephemeral=private, wait=True, **kw)
+        msg = await scan.send_result(send, result, interaction.user, path, guild, note=note,  # type: ignore[union-attr]
+                                     source=f"<{url[:200]}>", sandbox_button=not auto and present)
         if not private:
-            await scan.archive(interaction.guild, result, path, interaction.user)  # type: ignore[union-attr]
+            await scan.archive(guild, result, path, interaction.user)  # type: ignore[union-attr]
         if auto:
             await scan.enqueue(path, name, interaction.user, msg.channel, reply_to=msg,  # type: ignore[union-attr]
                                source="/scan-url (auto)", priority=result.score)
@@ -178,13 +182,18 @@ class Links(commands.Cog):
                     f"{message.author.mention} in {message.channel.mention}: **{name}** ({result.score} pts)\n"
                     f"<{url[:300]}>\n`{result.sha256}`", RED))
             notice = embeds.removed_notice(result, message.author) if removed else ""
-            view, atts = await scan.result_view(result, message.author, path, message.guild, notice=notice,  # type: ignore[union-attr]
-                                                source="link removed" if removed else f"<{url[:200]}>")
+            src = "link removed" if removed else f"<{url[:200]}>"
             if removed:
-                await message.channel.send(view=view, files=results.as_files(atts),
-                                           allowed_mentions=discord.AllowedMentions.none())
+                async def send(**kw):
+                    return await message.channel.send(allowed_mentions=discord.AllowedMentions.none(), **kw)
             elif in_scan_channel or result.verdict in ("suspicious", "rat"):
-                await message.reply(view=view, files=results.as_files(atts), mention_author=False)
+                async def send(**kw):
+                    return await message.reply(mention_author=False, **kw)
+            else:
+                send = None
+            if send is not None:
+                await scan.send_result(send, result, message.author, path, message.guild,  # type: ignore[union-attr]
+                                       notice=notice, source=src)
             await scan.archive(message.guild, result, path, message.author)  # type: ignore[union-attr]
 
     async def cog_app_command_error(self, interaction: discord.Interaction, error: app_commands.AppCommandError):

@@ -35,6 +35,13 @@ class Info(commands.Cog):
         return discord.utils.oauth_url(self.bot.application_id, permissions=perms,
                                        scopes=("bot", "applications.commands"))
 
+    def _app_url(self) -> str | None:
+        """Adds AntiRat to the user's own apps: /scan and "Scan with AntiRat" then work in DMs and on any server."""
+        if not self.bot.cfg.public_mode or not self.bot.cfg.user_install or not self.bot.application_id:
+            return None
+        return (f"https://discord.com/oauth2/authorize?client_id={self.bot.application_id}"
+                "&integration_type=1&scope=applications.commands")
+
     @app_commands.command(name="invite", description="Add the AntiRat bot to your server or join the AntiRat community")
     async def invite_cmd(self, interaction: discord.Interaction) -> None:
         add = self._add_url()
@@ -42,9 +49,12 @@ class Info(commands.Cog):
         links = []
         if add:
             links.append(("Add to your server", add, "server"))
+        app = self._app_url()
+        if app:
+            links.append(("Use it everywhere (your apps)", app, "scan"))
         if community:
             links.append(("Join AntiRat", community, "invite"))
-        await interaction.response.send_message(embed=embeds.invite_embed(self.bot.user, add, community),
+        await interaction.response.send_message(embed=embeds.invite_embed(self.bot.user, add, community, app),
                                                 view=link_view(*links) if links else discord.utils.MISSING,
                                                 ephemeral=True)
 
