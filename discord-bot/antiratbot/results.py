@@ -299,16 +299,38 @@ def stage_of(run: dict[str, Any] | None) -> tuple[int, float, str]:
     return 1, min(0.33, 0.05 + elapsed / 600), (f"{int(elapsed)} s" if elapsed else "")
 
 
-def fmt_eta(sec: int, lang: str = "en") -> str:
-    m = max(1, round(sec / 60))
-    return (f"ca. {m} Min." if lang == "de" else f"about {m} min") if sec >= 60 else ("unter 1 Min." if lang == "de" else "under 1 min")
+RUNNING_GIF = "running.gif"
+
+
+def fmt_eta(sec: int, lang: str = "en", now: float | None = None) -> str:
+    """Expected end as a Discord timestamp: every client shows it in its own language and counts down by itself
+    ("in 3 minutes" / "in 3 Minuten"), so the message does not have to be edited for the countdown."""
+    if sec < 45:
+        return "gleich fertig" if lang == "de" else "almost done"
+    end = int((time.time() if now is None else now) + sec)
+    return f"{'fertig' if lang == 'de' else 'ready'} <t:{end}:R>"
+
+
+def running_files() -> list[tuple[str, bytes]]:
+    """The animated picture of a running job (attach once; later edits keep it)."""
+    gif = cards.running_gif()
+    return [(RUNNING_GIF, gif)] if gif else []
 
 
 def sandbox_status_layout(display: str, stage: int, progress: float, detail: str = "", *, position: int = 0,
-                          seconds: int = 120, lang: str = "en", eta: int | None = None) -> discord.ui.LayoutView:
+                          seconds: int = 120, lang: str = "en", eta: int | None = None,
+                          animated: bool = False) -> discord.ui.LayoutView:
+    """animated: the message carries running.gif (running_files()) - shown next to the title while the job runs."""
     T = _t(lang)
     c = discord.ui.Container(accent_colour=BLUE if stage else GREY)
-    c.add_item(discord.ui.TextDisplay(f"### {e('sandbox')} {T('Sandbox')} · {clip(display, 70)}"))
+    title = f"### {e('sandbox')} {T('Sandbox')} · {clip(display, 70)}"
+    if animated and stage:
+        c.add_item(discord.ui.Section(discord.ui.TextDisplay(title),
+                                      discord.ui.TextDisplay(f"-# {T('Running in the isolated sandbox')}"),
+                                      accessory=discord.ui.Thumbnail(f"attachment://{RUNNING_GIF}",
+                                                                     description=T("Sandbox running"))))
+    else:
+        c.add_item(discord.ui.TextDisplay(title))
     lines = []
     for i, name in enumerate(STAGES):
         mark = e("check") if i < stage else (e("queue") if i == stage else e("uncheck"))
@@ -319,7 +341,7 @@ def sandbox_status_layout(display: str, stage: int, progress: float, detail: str
             label += f" · {detail}"
         lines.append(f"{mark} {'**' + label + '**' if i == stage else label}")
     c.add_item(discord.ui.TextDisplay("\n".join(lines)))
-    eta_text = f" · {T('ready in')} {fmt_eta(eta, lang)}" if eta else ""
+    eta_text = f" · {fmt_eta(eta, lang)}" if eta else ""
     c.add_item(discord.ui.TextDisplay(f"{emoji_bar(progress, 1, 'b', 12)}  **{int(progress * 100)}%**{eta_text}"))
     c.add_item(discord.ui.TextDisplay(
         f"-# {T('Isolated · no internet · decoy accounts')} · {T('joins a world, then')} {seconds} s {T('in-game')}"))
@@ -378,9 +400,14 @@ def sandbox_layout(bot: "AntiRatBot", rep: "SandboxReport", *, lang: str = "en",
         lines.append(f"{e('eye')} {x}")
     c.add_item(discord.ui.TextDisplay("\n".join(lines)))
     if screen:
+        # the mod controls what is drawn on the screen: for malicious/suspicious mods it is hidden behind a spoiler
+        hide = rep.verdict in ("malicious", "suspicious")
         files.append(("screen.png", screen))
         c.add_item(discord.ui.MediaGallery(discord.MediaGalleryItem("attachment://screen.png",
-                                                                    description=T("Game screen in the sandbox"))))
+                                                                    description=T("Game screen in the sandbox"),
+                                                                    spoiler=hide)))
+        if hide:
+            c.add_item(discord.ui.TextDisplay(f"-# {T('Game screen hidden - click to show it (drawn by the mod)')}"))
     c.add_item(discord.ui.TextDisplay(f"{e('game')} {rep.game_line.splitlines()[0]}"))
     c.add_item(discord.ui.Separator(visible=False))
     note = f"{T('Isolated sandbox · no internet')} · {rep.seconds}s"

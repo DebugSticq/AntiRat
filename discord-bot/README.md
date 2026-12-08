@@ -38,7 +38,11 @@ the bot still checks every file). Uploads are limited to 20 MB by Discord withou
 
 **Flagged pictures.** Mod icons and sandbox game screens come from the mod. If Discord's content scanning flags one
 as explicit, gore or self-harm (sometimes minutes after posting), the bot replaces the card with the same card
-without the picture.
+without the picture. For malicious and suspicious mods the game screen is shown as a spoiler anyway (click to see it).
+
+**Live status.** While a sandbox run is going, its message shows a small animated picture (uploaded once) and the
+expected end as a Discord timestamp: every member sees "in 3 minutes" in their own language, counting down without
+the bot editing the message.
 
 Automatic features:
 * every `.jar` and every download link to a jar (Discord, GitHub, Modrinth, CurseForge, GitLab, Codeberg, Dropbox) is

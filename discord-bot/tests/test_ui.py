@@ -96,6 +96,28 @@ class ResultCardTest(unittest.TestCase):
         self.assertGreaterEqual(len(bot.details.load("sbx", "cd" * 32)), 2)  # hosts did not fit on page 1
         st = results.sandbox_status_layout("x.jar", 2, 0.5, "60 s / 120 s", lang="de")
         self.assertIn("In der Welt", "\n".join(texts(st)))
+        # malicious: the game screen (drawn by the mod) is hidden behind a spoiler
+        payload = json.dumps(view.to_components())
+        self.assertIn('"spoiler": true', payload)
+        self.assertIn("click to show", t)
+        clean = dict(d, verdict="nothing", token={"sent": [], "read": False}, http=[])
+        view2, _ = results.sandbox_layout(bot, SandboxReport.from_json(clean), screen=b"\x89PNGfake", key="job2")
+        self.assertNotIn('"spoiler": true', json.dumps(view2.to_components()))
+
+    def test_status_eta_and_animation(self):
+        self.assertEqual(results.fmt_eta(120, "en", now=1000), "ready <t:1120:R>")
+        self.assertEqual(results.fmt_eta(300, "de", now=1000), "fertig <t:1300:R>")
+        self.assertEqual(results.fmt_eta(20, "de"), "gleich fertig")
+        st = results.sandbox_status_layout("x.jar", 1, 0.1, eta=600, animated=True)
+        payload = json.dumps(st.to_components())
+        self.assertIn("attachment://running.gif", payload)
+        self.assertRegex(payload, r"<t:\d+:R>")
+        queued = json.dumps(results.sandbox_status_layout("x.jar", 0, 0.0, animated=True).to_components())
+        self.assertNotIn("running.gif", queued)  # waiting in the queue: no animation
+        gif = results.running_files()
+        if gif:
+            self.assertEqual(gif[0][0], "running.gif")
+            self.assertTrue(gif[0][1].startswith(b"GIF89a"))
 
     def test_stage_of(self):
         self.assertEqual(results.stage_of(None)[0], 0)

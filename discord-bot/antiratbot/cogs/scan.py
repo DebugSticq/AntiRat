@@ -55,6 +55,7 @@ class Scan(commands.Cog):
         self.live_state: dict[str, tuple[int, int]] = {}   # job id -> (stage, percent) last shown
         self.screens: dict[str, bytes] = {}                # job id -> last picture of the game screen
         self.icons: dict[str, bytes | None] = {}           # job id -> mod icon (for the result card)
+        self.still: set[str] = set()                       # job ids whose status message has no animation
 
     def cog_unload(self) -> None:
         self.cleanup.cancel()
@@ -300,17 +301,21 @@ class Scan(commands.Cog):
         if ch is None:
             return
         guild = bot.get_guild(job.guild_id) if job.guild_id else None
+        anim = results.running_files()  # animated picture, uploaded once - the live edits keep it
         view = results.sandbox_status_layout(job.display, 1, 0.05, seconds=bot.cfg.sandbox_seconds,
-                                             lang=i18n.lang_of(bot, guild), eta=int(bot.sandbox.avg_run()))
+                                             lang=i18n.lang_of(bot, guild), eta=int(bot.sandbox.avg_run()),
+                                             animated=bool(anim))
         self.live_state[job.id] = (1, 5)
         try:
             if job.status_id:
-                await ch.get_partial_message(job.status_id).edit(view=view, embed=None, content=None)
+                await ch.get_partial_message(job.status_id).edit(view=view, embed=None, content=None,
+                                                                 attachments=results.as_files(anim))
             elif job.reply_to_id:
-                msg = await ch.get_partial_message(job.reply_to_id).reply(view=view, mention_author=False)
+                msg = await ch.get_partial_message(job.reply_to_id).reply(view=view, files=results.as_files(anim),
+                                                                         mention_author=False)
                 bot.sandbox.set_status_message(job.id, msg.id)
             else:
-                msg = await ch.send(view=view)
+                msg = await ch.send(view=view, files=results.as_files(anim))
                 bot.sandbox.set_status_message(job.id, msg.id)
         except discord.HTTPException as ex:
             log.debug("sandbox status message: %s", ex)
@@ -323,6 +328,7 @@ class Scan(commands.Cog):
         screen = self.screens.pop(job.id, None)
         icon = self.icons.pop(job.id, None)
         self.live_state.pop(job.id, None)
+        self.still.discard(job.id)
         if rep is None:
             view, atts = results.error_card(job.display, str(error), lang, "Sandbox failed"), []
         else:
@@ -445,13 +451,21 @@ class Scan(commands.Cog):
                 continue
             guild = self.bot.get_guild(job.guild_id) if job.guild_id else None
             left = int(self.bot.sandbox.avg_run() - (time.time() - (job.started_at or time.time())))
-            view = results.sandbox_status_layout(job.display, stage, progress, detail,
-                                                 seconds=run.get("seconds") or self.bot.cfg.sandbox_seconds,
-                                                 lang=i18n.lang_of(self.bot, guild), eta=max(30, left))
+            kw = dict(seconds=run.get("seconds") or self.bot.cfg.sandbox_seconds, lang=i18n.lang_of(self.bot, guild),
+                      eta=max(30, left))
+            animated = job.id not in self.still and bool(results.running_files())
+            view = results.sandbox_status_layout(job.display, stage, progress, detail, animated=animated, **kw)
             try:
                 await ch.get_partial_message(job.status_id).edit(view=view)
             except discord.HTTPException as ex:
                 log.debug("live edit: %s", ex)
+                if animated:  # status message without the picture (posted before an update): plain layout
+                    self.still.add(job.id)
+                    try:
+                        await ch.get_partial_message(job.status_id).edit(
+                            view=results.sandbox_status_layout(job.display, stage, progress, detail, **kw))
+                    except discord.HTTPException:
+                        pass
 
     @live_loop.before_loop
     async def _wait_live(self) -> None:

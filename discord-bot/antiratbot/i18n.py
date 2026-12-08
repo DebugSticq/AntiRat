@@ -149,6 +149,10 @@ EXACT: dict[str, str] = {
     "programs": "Programme", "on Modrinth": "auf Modrinth", "not on Modrinth": "nicht auf Modrinth",
     "blocklisted": "Blockliste", "Findings": "Funde", "Listed": "Gelistet", "Scan failed": "Scan fehlgeschlagen",
     "Sandbox failed": "Sandbox fehlgeschlagen", "checked for": "geprüft für", "ready in": "fertig in",
+    "Running in the isolated sandbox": "Läuft in der isolierten Sandbox",
+    "Sandbox running": "Sandbox läuft",
+    "Game screen hidden - click to show it (drawn by the mod)":
+        "Spielbildschirm verdeckt - zum Anzeigen anklicken (von der Mod gezeichnet)",
 }
 _RX = re.compile("|".join(re.escape(k) for k in sorted(DE, key=len, reverse=True)))
 

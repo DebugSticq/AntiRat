@@ -281,3 +281,45 @@ def banner() -> bytes | None:
     out = io.BytesIO()
     big.convert("RGB").save(out, "PNG", optimize=True)
     return out.getvalue()
+
+
+# ------------------------------------------------------------------------------------------ running animation
+
+_running: bytes | None = None
+
+
+def running_gif() -> bytes | None:
+    """Small animated picture for a running sandbox job (64x64 drawn, 128x128 GIF): the AntiRat logo on a pixel
+    'screen' with a scan line moving over it. Drawn once and cached; status edits keep the attachment, so it is only
+    uploaded once per job."""
+    global _running
+    if _running is not None or Image is None:
+        return _running
+    size, frames, out_frames = 64, 16, []
+    blue = (64, 140, 230)
+    logo = None
+    if LOGO.is_file():
+        logo = Image.open(LOGO).convert("RGBA")
+        logo.thumbnail((28, 28), Image.NEAREST)
+    for i in range(frames):
+        img = Image.new("RGB", (size, size), BG)
+        d = ImageDraw.Draw(img)
+        d.rectangle([3, 3, size - 4, size - 4], fill=PANEL, outline=_shade(blue, 0.8))
+        for gx in range(7, size - 6, 4):
+            for gy in range(7, size - 6, 4):
+                d.point((gx, gy), fill=EMPTY)
+        if logo is not None:
+            img.paste(logo, ((size - logo.width) // 2, (size - logo.height) // 2), logo)
+        y = 6 + round(i * (size - 13) / (frames - 1))
+        for k, f in enumerate((1.0, 0.6, 0.35, 0.2)):  # beam with a fading trail above it
+            yy = y - k * 2
+            if 5 < yy < size - 5:
+                d.line([(5, yy), (size - 6, yy)], fill=_shade(blue, f) if k else (150, 200, 255))
+        if i % 4 < 2:  # blinking "REC" dot
+            d.rectangle([size - 12, 7, size - 9, 10], fill=(216, 48, 47))
+        out_frames.append(img.resize((size * 2, size * 2), Image.NEAREST).quantize(colors=32))
+    buf = io.BytesIO()
+    out_frames[0].save(buf, "GIF", save_all=True, append_images=out_frames[1:], duration=80, loop=0, disposal=1,
+                       optimize=True)
+    _running = buf.getvalue()
+    return _running
